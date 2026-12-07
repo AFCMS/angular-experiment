@@ -30,7 +30,7 @@ export async function generateKafka(directory = definitionsDirectory) {
     }
 
     const sourcePath = relative(directory, file).split(sep).join('/');
-    topics.set(name, `./${sourcePath.slice(0, -schemaExtension.length)}.js`);
+    topics.set(name, `./${sourcePath.slice(0, -schemaExtension.length)}.ts`);
     try {
       const schema: unknown = JSON.parse(await readFile(file, 'utf8'));
       fromAvro(schema as AvroSchema);

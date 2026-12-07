@@ -37,6 +37,16 @@ On existing modules, regeneration replaces only the Avro declaration. Factories,
 
 Run generator tests independently with `pnpm test:scripts`. The full `pnpm test --watch=false` command runs them before the Angular tests. Scripts use Node's built-in TypeScript support and the project's Node 26 runtime.
 
+## Export topic JSON Schemas
+
+After generating the topic registry, export it to a JSON file outside the definitions directory:
+
+```sh
+node --run generate:kafka:json-schema > kafka-topics.schema.json
+```
+
+The output is an array with one `{ "topic": "...", "schema": { ... } }` entry per registered topic. Each `schema` is a standalone JSON Schema for that topic's payload. Avro longs are described as JSON integers, without their 64-bit bounds; types without a default relay encoding, such as `bytes` and `fixed`, are left unconstrained.
+
 ## Configure a cell
 
 [MyTopicsConfig.ts](src/app/kafka/MyTopicsConfig.ts) is the working example:

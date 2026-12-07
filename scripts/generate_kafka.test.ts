@@ -7,6 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import ts from 'typescript';
 import * as core from 'zod/v4/core';
 import { generateKafka } from './generate_kafka.ts';
+import { generateKafkaJsonSchema } from './generate_kafka_json_schema.ts';
 
 const nodeModules = fileURLToPath(new URL('../node_modules', import.meta.url));
 const temporary: string[] = [];
@@ -91,6 +92,7 @@ const badId: MyTopic = { id: 1, status: 'NEW', note: null, timestamp: 0n };
     target: ts.ScriptTarget.ES2022,
     strict: true,
     outDir: join(root, 'compiled'),
+    rewriteRelativeImportExtensions: true,
     skipLibCheck: true,
     types: [],
   });
@@ -107,6 +109,48 @@ const badId: MyTopic = { id: 1, status: 'NEW', note: null, timestamp: 0n };
   assert.deepEqual(Object.keys(registry).sort(), ['AnotherTopic', 'MyTopic']);
   assert.deepEqual(core.parse(registry.MyTopic, value), value);
   assert.deepEqual(core.parse(registry.AnotherTopic, { enabled: true }), { enabled: true });
+});
+
+test('exports one standalone JSON Schema per topic from the generated TypeScript registry', async () => {
+  const { root, defs } = await fixture();
+  await writeFile(join(root, 'package.json'), JSON.stringify({ type: 'module' }));
+  await symlink(nodeModules, join(root, 'node_modules'), 'junction');
+  await writeFile(
+    join(defs, 'NumericTopic.json'),
+    JSON.stringify({
+      type: 'record',
+      name: 'Numbers',
+      fields: [
+        { name: 'ratio', type: 'float' },
+        { name: 'score', type: { type: 'double' } },
+        { name: 'data', type: 'bytes' },
+      ],
+    }),
+  );
+  await generateKafka(defs);
+  const { registry } = await import(pathToFileURL(join(defs, 'registry.ts')).href);
+  const topics = generateKafkaJsonSchema(registry);
+
+  assert.deepEqual(
+    topics.map(({ topic, schema }) => [topic, schema['$schema'], schema['properties']]),
+    [
+      [
+        'MyTopic',
+        'https://json-schema.org/draft/2020-12/schema',
+        {
+          id: { type: 'integer' },
+          status: { type: 'string', enum: ['NEW', 'DONE'] },
+          note: { type: ['null', 'string'] },
+          timestamp: { type: 'integer' },
+        },
+      ],
+      [
+        'NumericTopic',
+        'https://json-schema.org/draft/2020-12/schema',
+        { ratio: { type: 'number' }, score: { type: 'number' }, data: {} },
+      ],
+    ],
+  );
 });
 
 test('generated parameters check field names, factory types, and return values', async () => {
