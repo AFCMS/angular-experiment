@@ -11,16 +11,15 @@ pnpm typecheck
 
 ## Generate topic modules
 
-Keep Avro sources in [src/app/kafka/defs](src/app/kafka/defs), for example [MyTopic.json](src/app/kafka/defs/MyTopic.json), and run:
+After adding or editing an Avro schema in [src/app/kafka/defs](src/app/kafka/defs), run generation manually:
 
 ```sh
 pnpm generate:kafka
-pnpm check:kafka
 ```
 
-[scripts/generate_kafka.ts](scripts/generate_kafka.ts) recursively reads `.json` and `.avsc` files and generates matching `.ts` modules beside them. `MyTopic.json` exports `MyTopicAvro`, `MyTopicSchema`, the inferred `MyTopic` type, and `MyTopicGeneratedParameters`, even if the Avro record has a different name. Filenames must be valid TypeScript identifiers.
+Start, build, watch, type checks, and tests do not regenerate application files. The generator takes no arguments and reads only `.json` files under the definitions directory, including nested folders. It writes matching `.ts` modules beside them. For example, [MyTopic.json](src/app/kafka/defs/MyTopic.json) produces [MyTopic.ts](src/app/kafka/defs/MyTopic.ts), which exports `MyTopicAvro`, `MyTopicSchema`, the inferred `MyTopic` type, and `MyTopicGeneratedParameters`. Exports use the filename, not the Avro record name.
 
-It also generates [registry.ts](src/app/kafka/defs/registry.ts) in the output directory, exporting `registry`, an object mapping topic filenames to their Zod schemas, such as `registry.MyTopic`. Each entry retains its precise schema type. The registry includes topics in nested folders and is regenerated in full; topic filenames must be unique across folders, and the root name `registry` is reserved. Removed schemas are excluded from the registry without deleting their handwritten topic modules.
+It also regenerates [registry.ts](src/app/kafka/defs/registry.ts), which maps topic names to their typed Zod schemas. Topic filenames must be valid TypeScript identifiers and unique across folders; the root name `registry` is reserved. Removing a schema removes its registry entry without deleting its topic module.
 
 New modules start with an empty `GeneratedParameters` map. Edit it by hand in the topic's TypeScript file to define factories for any schema fields:
 
@@ -34,17 +33,7 @@ export const MyTopicGeneratedParameters = {
 
 Field names and factory return types are checked against the inferred topic type. Keep `satisfies` so TypeScript also remembers exactly which fields are generated. Spread the map into the cell's defaults as shown below; generated fields are refreshed on every send and omitted from presets and editable fields.
 
-On existing modules, regeneration replaces only the `MyTopicAvro` declaration. Factories, imports, helpers, comments, and all other code are preserved exactly. Modules created before this feature can add the typed map above by hand. Edit JSON to change the schema; if fields change, TypeScript will flag incompatible factories. The generator refuses to overwrite an existing module if it cannot locate a single matching Avro declaration.
-
-The generator validates every input before writing, preserves literal types with `as const satisfies AvroSchema`, and leaves unchanged files untouched. `check:kafka` checks the schema declarations and registry without writing; manual edits elsewhere in topic modules do not make them outdated. Commit both the JSON sources and TypeScript modules.
-
-To import schemas from another folder:
-
-```sh
-pnpm generate:kafka --input ./MyTopics --output ./src/app/kafka/defs
-```
-
-Generation also runs before start, build, watch, type checks, and tests. After changing schemas during a running development server, rerun `pnpm generate:kafka`. Handwritten presets and completion handlers in [MyTopicsConfig.ts](src/app/kafka/MyTopicsConfig.ts) are kept separate from generated modules.
+On existing modules, regeneration replaces only the Avro declaration. Factories, imports, comments, and other handwritten code stay untouched. The generator validates all schemas before writing and only updates changed files. Commit both the `.json` sources and their generated TypeScript files.
 
 Run generator tests independently with `pnpm test:scripts`. The full `pnpm test --watch=false` command runs them before the Angular tests. Scripts use Node's built-in TypeScript support and the project's Node 26 runtime.
 
