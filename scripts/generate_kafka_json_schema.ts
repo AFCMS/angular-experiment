@@ -2,8 +2,10 @@ import { avroMetadata } from '@afcms/avro-zod';
 import * as z from 'zod/v4/core';
 import { registry } from '../src/app/kafka/defs/registry.ts';
 
-export function generateKafkaJsonSchema(topics: Readonly<Record<string, z.$ZodType>>) {
-  return Object.entries(topics).map(([topic, validator]) => ({
+export function generateKafkaJsonSchema(
+  topics: Readonly<Record<string, { readonly validator: z.$ZodType }>>,
+) {
+  return Object.entries(topics).map(([topic, { validator }]) => ({
     topic,
     schema: z.toJSONSchema(validator, {
       unrepresentable: ({ zodSchema }) => {

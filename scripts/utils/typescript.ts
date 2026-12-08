@@ -5,6 +5,19 @@ export async function formatTypeScript(path: string, content: string): Promise<s
   return format(content, { ...(await resolveConfig(path)), parser: 'typescript' });
 }
 
+export function exportedVariables(path: string, content: string): ReadonlySet<string> {
+  const source = ts.createSourceFile(path, content, ts.ScriptTarget.Latest);
+  const variables = new Set<string>();
+  for (const statement of source.statements) {
+    if (!ts.isVariableStatement(statement)) continue;
+    if (!statement.modifiers?.some(({ kind }) => kind === ts.SyntaxKind.ExportKeyword)) continue;
+    for (const { name } of statement.declarationList.declarations) {
+      if (ts.isIdentifier(name)) variables.add(name.text);
+    }
+  }
+  return variables;
+}
+
 export function replaceVariableStatement(
   path: string,
   content: string,

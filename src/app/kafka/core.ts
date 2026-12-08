@@ -1,6 +1,9 @@
 import { fromAvro, type AvroSchema, type ToZod } from '@afcms/avro-zod';
 import * as z from "zod/v4/core";
-import { keysWithChildProperty, type KeysWithChildProperty } from './utils/keys-with-child-property';
+import {
+  keysWithChildProperty,
+  type KeysWithChildProperty,
+} from './utils/keys-with-child-property.ts';
 
 type AvroRecord = Extract<AvroSchema, { readonly type: 'record' }>;
 
@@ -49,10 +52,30 @@ interface KafkaNotif<Avro extends AvroRecord, Options extends object> {
 
 type RuntimeOptions = Readonly<Record<PropertyKey, KafkaNotifOption<unknown> | undefined>>;
 
-function omitGeneratedFields(validator: z.$ZodType, options: RuntimeOptions): z.$ZodType {
-  const generatedFields = keysWithChildProperty(options, 'generate').filter(
+function generatorFields(options: RuntimeOptions) {
+  return keysWithChildProperty(options, 'generate').filter(
     (field) => typeof options[field]?.generate === 'function',
   );
+}
+
+type FieldGenerators<Options> = {
+  readonly [Field in GeneratedFields<Options>]: Options[Field] extends {
+    readonly generate: infer Generate;
+  }
+    ? Generate
+    : never;
+};
+
+/** Return the configured factories without running them, for consumers that take a factory map. */
+export function getFieldGenerators<const Options extends RuntimeOptions>(
+  options: Options,
+): FieldGenerators<Options> {
+  const entries = generatorFields(options).map((field) => [field, options[field]?.generate]);
+  return Object.fromEntries(entries) as FieldGenerators<Options>;
+}
+
+function omitGeneratedFields(validator: z.$ZodType, options: RuntimeOptions): z.$ZodType {
+  const generatedFields = generatorFields(options);
   if (generatedFields.length === 0) return validator;
 
   const mask = Object.fromEntries(generatedFields.map((field) => [field, true]));
@@ -63,10 +86,12 @@ function omitGeneratedFields(validator: z.$ZodType, options: RuntimeOptions): z.
 /** Build the full-record validator and the validator for user-supplied fields. */
 export function kafkaFromAvro<const Avro extends AvroRecord>(schema: Avro): KafkaNotif<Avro, {}>;
 /** Omit the fields with generators from the user validator without running the generators. */
-export function kafkaFromAvro<
-  const Avro extends AvroRecord,
-  const Options extends object & KafkaNotifOptions<RecordShape<ToZod<NoInfer<Avro>>>>,
->(schema: Avro, options: Options & NoInfer<CheckedOptions<Avro, Options>>): KafkaNotif<Avro, Options>;
+export function kafkaFromAvro<const Avro extends AvroRecord, const Options extends object>(
+  schema: Avro,
+  options: KafkaNotifOptions<RecordShape<ToZod<NoInfer<Avro>>>> &
+    Options &
+    NoInfer<CheckedOptions<Avro, Options>>,
+): KafkaNotif<Avro, Options>;
 export function kafkaFromAvro(schema: AvroRecord, options: RuntimeOptions = {}) {
   const validator = fromAvro(schema);
   return {

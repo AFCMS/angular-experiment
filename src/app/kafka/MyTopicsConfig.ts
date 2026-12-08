@@ -1,12 +1,13 @@
-import { MyTopicGeneratedParameters, MyTopicSchema } from './defs/MyTopic';
+import { getFieldGenerators } from './core';
+import { MyTopicDefinition } from './defs/MyTopic';
 import { defineKafkaCell } from './kafka-cell-definition';
 
 const notes = ['Created from the relay', 'Ready for processing', 'Processed successfully'];
 
-export const MyTopicConfig = defineKafkaCell(MyTopicSchema, {
+export const MyTopicConfig = defineKafkaCell(MyTopicDefinition.validator, {
   title: 'My topic',
   endpoint: '/api/kafka/my-topic',
-  defaults: { id: 1n, status: 'NEW', note: null, ...MyTopicGeneratedParameters },
+  defaults: { id: 1n, status: 'NEW', note: null, ...getFieldGenerators(MyTopicDefinition.options) },
   fields: {
     id: true,
     note: {

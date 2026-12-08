@@ -1,7 +1,7 @@
 import { expectTypeOf } from 'vitest';
 import { firstValueFrom, of } from 'rxjs';
 import { z } from 'zod';
-import { MyTopicSchema, type MyTopic } from './defs/MyTopic';
+import { MyTopicDefinition, type MyTopic } from './defs/MyTopic';
 import {
   defineKafkaCell,
   type Defaults,
@@ -11,6 +11,7 @@ import {
 } from './kafka-cell-definition';
 import { completionObservable, serializeRelayJson } from './kafka-cell-utils';
 
+const { validator: MyTopicSchema } = MyTopicDefinition;
 const defaults = {
   id: 1n,
   status: 'NEW',

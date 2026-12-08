@@ -1,5 +1,15 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import {
+  copyFile,
+  cp,
+  mkdtemp,
+  mkdir,
+  readFile,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, test } from 'node:test';
@@ -10,6 +20,7 @@ import { generateKafka } from './generate_kafka.ts';
 import { generateKafkaJsonSchema } from './generate_kafka_json_schema.ts';
 
 const nodeModules = fileURLToPath(new URL('../node_modules', import.meta.url));
+const kafkaDirectory = fileURLToPath(new URL('../src/app/kafka/', import.meta.url));
 const temporary: string[] = [];
 const schema = {
   type: 'record',
@@ -27,7 +38,14 @@ async function fixture() {
   temporary.push(root);
   const defs = join(root, 'defs');
   await mkdir(defs);
-  await writeFile(join(defs, 'MyTopic.json'), JSON.stringify(schema));
+  // Generated modules import the same Kafka Core and utility files as the application.
+  await Promise.all([
+    writeFile(join(defs, 'MyTopic.json'), JSON.stringify(schema)),
+    writeFile(join(root, 'package.json'), JSON.stringify({ type: 'module' })),
+    symlink(nodeModules, join(root, 'node_modules'), 'junction'),
+    copyFile(join(kafkaDirectory, 'core.ts'), join(root, 'core.ts')),
+    cp(join(kafkaDirectory, 'utils'), join(root, 'utils'), { recursive: true }),
+  ]);
   return { root, defs };
 }
 
@@ -50,20 +68,31 @@ test('generates only from JSON schemas recursively with real validators and lite
   await writeFile(join(defs, 'Ignored.avsc'), 'Not a schema, even with an .avsc extension');
   assert.deepEqual(await generateKafka(defs), { total: 2, updated: 3 });
   await assert.rejects(stat(join(defs, 'Ignored.ts')), { code: 'ENOENT' });
-  // A temp package resolves the same dependencies as the real generated application modules.
-  await writeFile(join(root, 'package.json'), JSON.stringify({ type: 'module' }));
-  await symlink(nodeModules, join(root, 'node_modules'), 'junction');
-  const generated = await import(pathToFileURL(join(defs, 'MyTopic.ts')).href);
-  assert.deepEqual(generated.MyTopicGeneratedParameters, {});
+  const topicPath = join(defs, 'MyTopic.ts');
+  const original = await readFile(topicPath, 'utf8');
+  await writeFile(
+    topicPath,
+    original.replace(
+      'kafkaFromAvro(MyTopicAvro, {})',
+      'kafkaFromAvro(MyTopicAvro, { timestamp: { generate: () => 123n } })',
+    ),
+  );
+  const { MyTopicDefinition } = await import(pathToFileURL(topicPath).href);
   const value = { id: 9223372036854775807n, status: 'DONE', note: null, timestamp: 123n };
-  assert.deepEqual(core.parse(generated.MyTopicSchema, value), value);
+  const { timestamp, ...userValue } = value;
+  assert.equal(MyTopicDefinition.options.timestamp.generate(), timestamp);
+  assert.deepEqual(core.parse(MyTopicDefinition.validator, value), value);
+  assert.deepEqual(core.parse(MyTopicDefinition.userValidator, userValue), userValue);
+  assert.equal(core.safeParse(MyTopicDefinition.userValidator, value).success, false);
   assert.equal(
-    core.safeParse(generated.MyTopicSchema, { ...value, status: 'INVALID' }).success,
+    core.safeParse(MyTopicDefinition.validator, { ...value, status: 'INVALID' }).success,
     false,
   );
   const another = await import(pathToFileURL(join(defs, 'nested', 'AnotherTopic.ts')).href);
-  assert.deepEqual(core.parse(another.AnotherTopicSchema, { enabled: true }), { enabled: true });
-  assert.deepEqual(another.AnotherTopicGeneratedParameters, {});
+  assert.deepEqual(core.parse(another.AnotherTopicDefinition.validator, { enabled: true }), {
+    enabled: true,
+  });
+  assert.deepEqual(another.AnotherTopicDefinition.options, {});
 
   const typecheck = join(root, 'typecheck.ts');
   await writeFile(
@@ -72,12 +101,15 @@ test('generates only from JSON schemas recursively with real validators and lite
 import { registry } from './defs/registry.js';
 import type { output } from 'zod/v4/core';
 const good: MyTopic = { id: 1n, status: 'NEW', note: null, timestamp: 0n };
-const registered: output<typeof registry.MyTopic> = good;
-const nested: output<typeof registry.AnotherTopic> = { enabled: true };
+const registered: output<typeof registry.MyTopic.validator> = good;
+const user: output<typeof registry.MyTopic.userValidator> = { id: 1n, status: 'NEW', note: null };
+const nested: output<typeof registry.AnotherTopic.validator> = { enabled: true };
 // @ts-expect-error Registry keys must retain the topic names.
 registry.Missing;
 // @ts-expect-error Registry schemas must retain their inferred field types.
-const invalidRegistered: output<typeof registry.MyTopic> = { id: 1, status: 'NEW', note: null, timestamp: 0n };
+const invalidRegistered: output<typeof registry.MyTopic.validator> = { id: 1, status: 'NEW', note: null, timestamp: 0n };
+// @ts-expect-error Registry user validators must not include generated fields.
+const invalidUser: output<typeof registry.MyTopic.userValidator> = { ...user, timestamp: 0n };
 // @ts-expect-error Enum symbols must remain literal, not widen to string or unknown.
 const badStatus: MyTopic = { id: 1n, status: 'INVALID', note: null, timestamp: 0n };
 // @ts-expect-error Nullable fields must remain required.
@@ -107,14 +139,15 @@ const badId: MyTopic = { id: 1, status: 'NEW', note: null, timestamp: 0n };
     pathToFileURL(join(root, 'compiled', 'defs', 'registry.js')).href
   );
   assert.deepEqual(Object.keys(registry).sort(), ['AnotherTopic', 'MyTopic']);
-  assert.deepEqual(core.parse(registry.MyTopic, value), value);
-  assert.deepEqual(core.parse(registry.AnotherTopic, { enabled: true }), { enabled: true });
+  assert.deepEqual(core.parse(registry.MyTopic.validator, value), value);
+  assert.deepEqual(core.parse(registry.MyTopic.userValidator, userValue), userValue);
+  assert.deepEqual(core.parse(registry.AnotherTopic.validator, { enabled: true }), { enabled: true });
+  const [exported] = generateKafkaJsonSchema({ MyTopic: registry.MyTopic });
+  assert.deepEqual(exported.schema['required'], ['id', 'status', 'note', 'timestamp']);
 });
 
 test('exports one standalone JSON Schema per topic from the generated TypeScript registry', async () => {
-  const { root, defs } = await fixture();
-  await writeFile(join(root, 'package.json'), JSON.stringify({ type: 'module' }));
-  await symlink(nodeModules, join(root, 'node_modules'), 'junction');
+  const { defs } = await fixture();
   await writeFile(
     join(defs, 'NumericTopic.json'),
     JSON.stringify({
@@ -153,18 +186,20 @@ test('exports one standalone JSON Schema per topic from the generated TypeScript
   );
 });
 
-test('generated parameters check field names, factory types, and return values', async () => {
+test('generator options check field names, factory types, and return values', async () => {
   const { root, defs } = await fixture();
   await generateKafka(defs);
-  await writeFile(join(root, 'package.json'), JSON.stringify({ type: 'module' }));
-  await symlink(nodeModules, join(root, 'node_modules'), 'junction');
   const original = await readFile(join(defs, 'MyTopic.ts'), 'utf8');
   const cases = [
-    ['Valid', "{ timestamp: () => 123n, status: () => 'DONE', note: () => null }", undefined],
-    ['UnknownField', '{ missing: () => 123n }', /missing.*does not exist/],
-    ['WrongReturn', '{ timestamp: () => 123 }', /number.*not assignable.*bigint/],
-    ['NotAFactory', '{ timestamp: 123n }', /bigint.*not assignable.*=> bigint/],
-    ['InvalidEnum', "{ status: () => 'INVALID' }", /INVALID.*not assignable/],
+    [
+      'Valid',
+      "{ timestamp: { generate: () => 123n }, status: { generate: () => 'DONE' as const }, note: { generate: () => null } }",
+      undefined,
+    ],
+    ['UnknownField', '{ missing: { generate: () => 123n } }', /not assignable to type 'never'/],
+    ['WrongReturn', '{ timestamp: { generate: () => 123 } }', /number.*not assignable.*bigint/],
+    ['NotAFactory', '{ timestamp: { generate: 123n } }', /generate: bigint.*not assignable/],
+    ['InvalidEnum', "{ status: { generate: () => 'INVALID' as const } }", /INVALID.*not assignable/],
   ] as const;
   const paths: string[] = [];
   for (const [name, parameters] of cases) {
@@ -173,35 +208,31 @@ test('generated parameters check field names, factory types, and return values',
     await writeFile(
       path,
       original.replace(
-        'MyTopicGeneratedParameters = {}',
-        `MyTopicGeneratedParameters = ${parameters}`,
+        'kafkaFromAvro(MyTopicAvro, {})',
+        `kafkaFromAvro(MyTopicAvro, ${parameters})`,
       ),
     );
   }
   const typecheck = join(root, 'typecheck.ts');
   await writeFile(
     typecheck,
-    `import { MyTopicGeneratedParameters } from './defs/Valid.js';
-const generatedField: keyof typeof MyTopicGeneratedParameters = 'timestamp';
+    `import { MyTopicDefinition } from './defs/Valid.js';
+const generatedField: keyof typeof MyTopicDefinition.options = 'timestamp';
 // @ts-expect-error Only configured factories are generated; the map must not widen to all keys.
-const staticField: keyof typeof MyTopicGeneratedParameters = 'id';
+const staticField: keyof typeof MyTopicDefinition.options = 'id';
 `,
   );
   const program = ts.createProgram([...paths, typecheck], {
     module: ts.ModuleKind.NodeNext,
     moduleResolution: ts.ModuleResolutionKind.NodeNext,
     target: ts.ScriptTarget.ES2022,
+    allowImportingTsExtensions: true,
     strict: true,
     noEmit: true,
     skipLibCheck: true,
     types: [],
   });
   const diagnostics = ts.getPreEmitDiagnostics(program);
-  assert.deepEqual(
-    diagnostics.filter((diagnostic) => diagnostic.file?.fileName === typecheck),
-    [],
-  );
-  assert.ok(diagnostics.every((diagnostic) => paths.includes(diagnostic.file?.fileName ?? '')));
   for (const [index, [, , expected]] of cases.entries()) {
     const messages = diagnostics
       .filter((diagnostic) => diagnostic.file?.fileName === paths[index])
@@ -209,6 +240,12 @@ const staticField: keyof typeof MyTopicGeneratedParameters = 'id';
     if (expected) assert.match(messages.join('\n'), expected);
     else assert.deepEqual(messages, []);
   }
+  assert.deepEqual(
+    diagnostics
+      .filter((diagnostic) => !paths.includes(diagnostic.file?.fileName ?? ''))
+      .map((diagnostic) => ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n')),
+    [],
+  );
 });
 
 test('generates beside sources and leaves unchanged output untouched', async () => {
@@ -229,7 +266,7 @@ test('regenerates missing or edited registries and removes entries for deleted s
   await generateKafka(defs);
   const path = join(defs, 'registry.ts');
   const original = await readFile(path, 'utf8');
-  assert.match(original, /OtherTopic: OtherTopicSchema/);
+  assert.match(original, /OtherTopic: OtherTopicDefinition/);
   for (const content of [undefined, '// Edited registry\n']) {
     if (content === undefined) await rm(path);
     else await writeFile(path, content);
@@ -240,7 +277,7 @@ test('regenerates missing or edited registries and removes entries for deleted s
   assert.deepEqual(await generateKafka(defs), { total: 1, updated: 1 });
   const updated = await readFile(path, 'utf8');
   assert.doesNotMatch(updated, /OtherTopic/);
-  assert.match(updated, /MyTopic: MyTopicSchema/);
+  assert.match(updated, /MyTopic: MyTopicDefinition/);
   // A removed topic's handwritten module is retained; it is just excluded from the registry.
   await stat(join(defs, 'OtherTopic.ts'));
 });
@@ -267,8 +304,8 @@ test('refreshes only the schema declaration and preserves hand-edited factories 
   const generated = await readFile(path, 'utf8');
   const prefix = "// Custom header\nimport type { UUID } from 'node:crypto';\n\n";
   const custom = generated.replace(
-    'MyTopicGeneratedParameters = {}',
-    'MyTopicGeneratedParameters = { timestamp: nextTimestamp }',
+    'kafkaFromAvro(MyTopicAvro, {})',
+    'kafkaFromAvro(MyTopicAvro, { timestamp: { generate: nextTimestamp } })',
   );
   // Deliberately preserve custom whitespace, comments, and helpers without formatting them.
   const suffix =
@@ -291,26 +328,65 @@ test('refreshes only the schema declaration and preserves hand-edited factories 
   const schemaStart = handEdited.indexOf('export const MyTopicAvro');
   assert.equal(updated.slice(0, schemaStart), handEdited.slice(0, schemaStart));
   assert.equal(
-    updated.slice(updated.indexOf('export const MyTopicSchema')),
-    handEdited.slice(handEdited.indexOf('export const MyTopicSchema')),
+    updated.slice(updated.indexOf('export const MyTopicDefinition')),
+    handEdited.slice(handEdited.indexOf('export const MyTopicDefinition')),
   );
   assert.match(updated, /Updated schema/);
   assert.match(updated, /enabled/);
 });
 
-test('updates legacy modules without adding or replacing handwritten sections', async () => {
-  const { defs } = await fixture();
-  await generateKafka(defs);
-  const path = join(defs, 'MyTopic.ts');
-  const generated = await readFile(path, 'utf8');
-  const legacy = generated.slice(0, generated.indexOf('// Edit these factories'));
-  await writeFile(path, legacy);
-  await writeFile(join(defs, 'MyTopic.json'), JSON.stringify({ ...schema, doc: 'Legacy update' }));
-  await generateKafka(defs);
-  const updated = await readFile(path, 'utf8');
-  assert.match(updated, /Legacy update/);
-  assert.doesNotMatch(updated, /GeneratedParameters/);
-});
+for (const legacyFactories of [
+  '',
+  'export const MyTopicGeneratedParameters = { timestamp: () => 123n };\n',
+]) {
+  test(`registers legacy modules ${legacyFactories ? 'with' : 'without'} factories without rewriting them`, async () => {
+    const { defs } = await fixture();
+    const path = join(defs, 'MyTopic.ts');
+    const legacy = `import { fromAvro, type AvroSchema } from '@afcms/avro-zod';
+
+export const MyTopicAvro = ${JSON.stringify(schema)} as const satisfies AvroSchema;
+export const MyTopicSchema = fromAvro(MyTopicAvro);
+${legacyFactories}`;
+    await writeFile(path, legacy);
+    await writeFile(join(defs, 'MyTopic.json'), JSON.stringify({ ...schema, doc: 'Legacy update' }));
+    await generateKafka(defs);
+
+    const updated = await readFile(path, 'utf8');
+    assert.match(updated, /Legacy update/);
+    assert.equal(
+      updated.slice(updated.indexOf('export const MyTopicSchema')),
+      legacy.slice(legacy.indexOf('export const MyTopicSchema')),
+    );
+    const registryPath = join(defs, 'registry.ts');
+    const program = ts.createProgram([registryPath], {
+      module: ts.ModuleKind.NodeNext,
+      target: ts.ScriptTarget.ES2022,
+      strict: true,
+      allowImportingTsExtensions: true,
+      noEmit: true,
+      skipLibCheck: true,
+      types: [],
+    });
+    assert.deepEqual(
+      ts.getPreEmitDiagnostics(program).map(({ messageText }) =>
+        ts.flattenDiagnosticMessageText(messageText, '\n'),
+      ),
+      [],
+    );
+
+    const { registry } = await import(pathToFileURL(registryPath).href);
+    const user = { id: 1n, status: 'NEW', note: null };
+    const full = { ...user, timestamp: 123n };
+    assert.deepEqual(core.parse(registry.MyTopic.validator, full), full);
+    if (legacyFactories) {
+      assert.deepEqual(core.parse(registry.MyTopic.userValidator, user), user);
+      assert.equal(registry.MyTopic.options.timestamp.generate(), full.timestamp);
+      assert.equal(core.safeParse(registry.MyTopic.userValidator, full).success, false);
+    } else {
+      assert.deepEqual(core.parse(registry.MyTopic.userValidator, full), full);
+    }
+  });
+}
 
 test('refuses unrecognized or ambiguous existing modules before changing any output', async () => {
   const { defs } = await fixture();
@@ -335,6 +411,7 @@ test('refuses unrecognized or ambiguous existing modules before changing any out
 for (const [name, content] of [
   ['malformed JSON', '{'],
   ['invalid Avro', JSON.stringify({ ...schema, fields: [...schema.fields, schema.fields[0]] })],
+  ['non-record Avro', JSON.stringify({ type: 'array', items: 'string' })],
 ]) {
   test(`rejects ${name} before changing any output`, async () => {
     const { defs } = await fixture();

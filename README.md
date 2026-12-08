@@ -17,21 +17,19 @@ After adding or editing an Avro schema in [src/app/kafka/defs](src/app/kafka/def
 pnpm generate:kafka
 ```
 
-Start, build, watch, type checks, and tests do not regenerate application files. The generator takes no arguments and reads only `.json` files under the definitions directory, including nested folders. It writes matching `.ts` modules beside them. For example, [MyTopic.json](src/app/kafka/defs/MyTopic.json) produces [MyTopic.ts](src/app/kafka/defs/MyTopic.ts), which exports `MyTopicAvro`, `MyTopicSchema`, the inferred `MyTopic` type, and `MyTopicGeneratedParameters`. Exports use the filename, not the Avro record name.
+Start, build, watch, type checks, and tests do not regenerate application files. The generator takes no arguments and reads only `.json` files under the definitions directory, including nested folders. Each schema must declare an Avro record. For example, [MyTopic.json](src/app/kafka/defs/MyTopic.json) produces [MyTopic.ts](src/app/kafka/defs/MyTopic.ts), which exports `MyTopicAvro`, `MyTopicDefinition`, and the inferred `MyTopic` payload type. Exports use the filename, not the Avro record name.
 
-It also regenerates [registry.ts](src/app/kafka/defs/registry.ts), which maps topic names to their typed Zod schemas. Topic filenames must be valid TypeScript identifiers and unique across folders; the root name `registry` is reserved. Removing a schema removes its registry entry without deleting its topic module.
+It also regenerates [registry.ts](src/app/kafka/defs/registry.ts), which maps topic names to their typed definitions. Each entry has the Avro declaration, field options, a full `validator`, and a `userValidator` that excludes generated fields. Topic filenames must be valid TypeScript identifiers and unique across folders; the root name `registry` is reserved. Removing a schema removes its registry entry without deleting its topic module.
 
-New modules start with an empty `GeneratedParameters` map. Edit it by hand in the topic's TypeScript file to define factories for any schema fields:
+New modules start with empty field options. Edit them by hand in the topic's TypeScript file to configure generators:
 
 ```ts
-export const MyTopicGeneratedParameters = {
-  timestamp: () => BigInt(Date.now()),
-} satisfies {
-  [K in keyof MyTopic]?: () => MyTopic[K];
-};
+export const MyTopicDefinition = kafkaFromAvro(MyTopicAvro, {
+  timestamp: { generate: () => BigInt(Date.now()) },
+});
 ```
 
-Field names and factory return types are checked against the inferred topic type. Keep `satisfies` so TypeScript also remembers exactly which fields are generated. Spread the map into the cell's defaults as shown below; generated fields are refreshed on every send and omitted from presets and editable fields.
+Field names and generator return types are checked against the inferred topic type. To use the generators in a cell, spread `getFieldGenerators(MyTopicDefinition.options)` into its defaults. The cell runs the generators on every send and excludes their fields from presets and editable fields.
 
 On existing modules, regeneration replaces only the Avro declaration. Factories, imports, comments, and other handwritten code stay untouched. The generator validates all schemas before writing and only updates changed files. Commit both the `.json` sources and their generated TypeScript files.
 
@@ -45,23 +43,24 @@ After generating the topic registry, export it to a JSON file outside the defini
 node --run generate:kafka:json-schema > kafka-topics.schema.json
 ```
 
-The output is an array with one `{ "topic": "...", "schema": { ... } }` entry per registered topic. Each `schema` is a standalone JSON Schema for that topic's payload. Avro longs are described as JSON integers, without their 64-bit bounds; types without a default relay encoding, such as `bytes` and `fixed`, are left unconstrained.
+The output is an array with one `{ "topic": "...", "schema": { ... } }` entry per registered topic. Each `schema` describes the full payload, including generated fields. Avro longs are described as JSON integers, without their 64-bit bounds; types without a default relay encoding, such as `bytes` and `fixed`, are left unconstrained.
 
 ## Configure a cell
 
 [MyTopicsConfig.ts](src/app/kafka/MyTopicsConfig.ts) is the working example:
 
 ```ts
-import { MyTopicGeneratedParameters, MyTopicSchema } from './defs/MyTopic';
+import { getFieldGenerators } from './core';
+import { MyTopicDefinition } from './defs/MyTopic';
 
-export const eventCell = defineKafkaCell(MyTopicSchema, {
+export const eventCell = defineKafkaCell(MyTopicDefinition.validator, {
   title: 'Events',
   endpoint: '/api/kafka/events',
   defaults: {
     id: 1n,
     status: 'NEW',
     note: null,
-    ...MyTopicGeneratedParameters,
+    ...getFieldGenerators(MyTopicDefinition.options),
   },
   fields: {
     id: true,
@@ -73,7 +72,7 @@ export const eventCell = defineKafkaCell(MyTopicSchema, {
 });
 ```
 
-Avro v2 produces Zod Core schemas. The shared adapter uses Core parsing and introspection, while continuing to accept Classic Zod objects. For direct validation, use `parse(MyTopicSchema, value)` from `zod/v4/core` rather than `MyTopicSchema.parse(value)`.
+Avro v2 produces Zod Core schemas. The shared adapter uses Core parsing and introspection, while continuing to accept Classic Zod objects. For direct validation, use `parse(MyTopicDefinition.validator, value)` from `zod/v4/core`. Use `MyTopicDefinition.userValidator` for input that must not contain generated fields.
 
 - Defaults are complete and typed from the schema. A function means a fresh value on every send.
 - Presets are named complete payloads, excluding fields supplied by dynamic factories. Clicking a preset sends it immediately, independently of edits.
