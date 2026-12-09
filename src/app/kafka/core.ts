@@ -1,5 +1,5 @@
 import { fromAvro, type AvroSchema, type ToZod } from '@afcms/avro-zod';
-import * as z from "zod/v4/core";
+import * as z from 'zod/v4/core';
 import {
   keysWithChildProperty,
   type KeysWithChildProperty,
@@ -52,10 +52,25 @@ interface KafkaNotif<Avro extends AvroRecord, Options extends object> {
 
 type RuntimeOptions = Readonly<Record<PropertyKey, KafkaNotifOption<unknown> | undefined>>;
 
-function generatorFields(options: RuntimeOptions) {
-  return keysWithChildProperty(options, 'generate').filter(
-    (field) => typeof options[field]?.generate === 'function',
-  );
+type PayloadDefinition = {
+  readonly validator: z.$ZodType;
+  readonly userValidator: z.$ZodType;
+  readonly options: object;
+};
+
+export type KafkaUserPayload<Definition extends PayloadDefinition> = z.output<
+  Definition['userValidator']
+> & {
+  [Field in GeneratedFields<Definition['options']>]?: never;
+};
+
+function generatorEntries(options: object): [PropertyKey, () => unknown][] {
+  const fields: PropertyKey[] = keysWithChildProperty(options, 'generate');
+  return fields.flatMap((field) => {
+    const option: KafkaNotifOption<unknown> | undefined = Reflect.get(options, field);
+    const generate = option?.generate;
+    return typeof generate === 'function' ? [[field, generate]] : [];
+  });
 }
 
 type FieldGenerators<Options> = {
@@ -70,17 +85,32 @@ type FieldGenerators<Options> = {
 export function getFieldGenerators<const Options extends RuntimeOptions>(
   options: Options,
 ): FieldGenerators<Options> {
-  const entries = generatorFields(options).map((field) => [field, options[field]?.generate]);
-  return Object.fromEntries(entries) as FieldGenerators<Options>;
+  return Object.fromEntries(generatorEntries(options)) as FieldGenerators<Options>;
 }
 
 function omitGeneratedFields(validator: z.$ZodType, options: RuntimeOptions): z.$ZodType {
-  const generatedFields = generatorFields(options);
-  if (generatedFields.length === 0) return validator;
+  const entries = generatorEntries(options);
+  if (entries.length === 0) return validator;
 
-  const mask = Object.fromEntries(generatedFields.map((field) => [field, true]));
+  const mask = Object.fromEntries(entries.map(([field]) => [field, true]));
   // fromAvro compiles record declarations to strict Zod Core objects.
   return z.util.omit(validator as z.$ZodObject, mask) as z.$ZodObject;
+}
+
+/** Generate the missing fields and validate the complete record. */
+export function completeKafkaPayload<Definition extends PayloadDefinition>(
+  definition: Definition,
+  input: KafkaUserPayload<NoInfer<Definition>>,
+): z.output<Definition['validator']> {
+  const userValues = z.parse(definition.userValidator, input);
+  if (userValues === null || typeof userValues !== 'object' || Array.isArray(userValues)) {
+    throw new TypeError('Kafka payloads must be records.');
+  }
+
+  const generated = Object.fromEntries(
+    generatorEntries(definition.options).map(([field, generate]) => [field, generate()]),
+  );
+  return z.parse<Definition['validator']>(definition.validator, { ...userValues, ...generated });
 }
 
 /** Build the full-record validator and the validator for user-supplied fields. */

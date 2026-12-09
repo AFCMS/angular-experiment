@@ -95,6 +95,8 @@ Add your cells to [KafkaWorkspace](src/app/kafka/kafka-workspace.ts) and its [te
 
 Replace the example `/api/kafka/my-topic` route with your relay endpoint or configure a development proxy. No backend is included.
 
+For programmatic sends, inject `KafkaService` and subscribe to the result of `kafka.send('MyTopic', { id: 1n, status: 'NEW', note: null })`. Each subscription calls `completeKafkaPayload` to validate the user fields, generate the missing fields, and validate the complete record before posting. The service uses the registry key as the URL segment under `/api/kafka/`, with `my-topic` as the route for `MyTopic`.
+
 Requests use POST with JSON. The default serializer preserves `bigint` values as exact JSON integer tokens. Optional `headers` and a typed `serialize(payload)` callback support relay-specific envelopes, tagged unions, string longs, or byte encodings.
 
 All outgoing payloads are validated before HTTP runs. Invalid submissions focus the first invalid field, duplicate sends are blocked while pending, and requests are canceled when their cell is destroyed.

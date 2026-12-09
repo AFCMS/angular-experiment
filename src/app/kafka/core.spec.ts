@@ -1,6 +1,6 @@
 import { expect, expectTypeOf, test, vi } from 'vitest';
 import * as z from 'zod';
-import { kafkaFromAvro } from './core';
+import { completeKafkaPayload, kafkaFromAvro } from './core';
 import { keysWithChildProperty } from './utils/keys-with-child-property';
 
 const schema = {
@@ -37,6 +37,19 @@ test('omits only generated fields, without calling the generator', () => {
   expect(generate).not.toHaveBeenCalled();
 });
 
+test('completes validated user data with a fresh generator value on each call', () => {
+  const generate = vi.fn(() => 200n).mockReturnValueOnce(100n);
+  const definition = kafkaFromAvro(schema, { timestamp: { generate } });
+  const input = z.parse(definition.userValidator, { message: 'Hello' });
+
+  const payload = completeKafkaPayload(definition, input);
+  expectTypeOf(payload).toEqualTypeOf<z.output<typeof definition.validator>>();
+  expect(payload).toEqual({ message: 'Hello', timestamp: 100n });
+  expect(completeKafkaPayload(definition, input)).toEqual({ message: 'Hello', timestamp: 200n });
+  expect(input).toEqual({ message: 'Hello' });
+  expect(generate).toHaveBeenCalledTimes(2);
+});
+
 test('keeps the full validator when no generators are supplied', () => {
   const defaultNotif = kafkaFromAvro(schema);
   const emptyNotif = kafkaFromAvro(schema, {});
@@ -50,17 +63,22 @@ test('keeps the full validator when no generators are supplied', () => {
     message: 'Hello',
     timestamp: 123n,
   });
+  const input = { message: 'Hello', timestamp: 123n };
+  expect(completeKafkaPayload(emptyNotif, input)).toEqual(input);
+  expect(completeKafkaPayload(noOpNotif, input)).toEqual(input);
   expect(z.safeParse(noOpNotif.userValidator, { message: 'Hello' }).success).toBe(false);
 });
 
 test('accepts only an empty object when all fields are generated', () => {
-  const { userValidator } = kafkaFromAvro(schema, {
+  const definition = kafkaFromAvro(schema, {
     message: { generate: () => 'Hello' },
     timestamp: { generate: () => 123n },
   });
+  const { userValidator } = definition;
 
   expectTypeOf<z.output<typeof userValidator>>().toEqualTypeOf<Record<string, never>>();
   expect(z.parse(userValidator, {})).toEqual({});
+  expect(completeKafkaPayload(definition, {})).toEqual({ message: 'Hello', timestamp: 123n });
   expect(z.safeParse(userValidator, { message: 'Hello' }).success).toBe(false);
   expect(z.safeParse(userValidator, null).success).toBe(false);
 });
