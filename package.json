@@ -4,8 +4,8 @@
   "type": "module",
   "scripts": {
     "ng": "ng",
+    "generate": "node scripts/generate.ts",
     "generate:kafka": "node scripts/generate_kafka.ts",
-    "generate:kafka:json-schema": "node scripts/generate_kafka_json_schema.ts",
     "start": "ng serve",
     "build": "ng build",
     "watch": "ng build --watch --configuration development",
@@ -15,15 +15,10 @@
   },
   "private": true,
   "dependencies": {
-    "@afcms/avro-zod": "^2.1.0",
-    "@angular/cdk": "^22.3.2",
     "@angular/common": "^22.3.2",
     "@angular/compiler": "^22.3.2",
     "@angular/core": "^22.3.2",
-    "@angular/forms": "^22.3.2",
-    "@angular/material": "^22.3.2",
     "@angular/platform-browser": "^22.3.2",
-    "@angular/router": "^22.3.2",
     "rxjs": "~7.8.2",
     "tslib": "^2.9.1",
     "zod": "^4.6.7"
@@ -32,6 +27,7 @@
     "@angular/build": "^22.3.0",
     "@angular/cli": "^22.3.0",
     "@angular/compiler-cli": "^22.3.2",
+    "@oxc-node/core": "^1.0.4",
     "@types/node": "^26.6.11",
     "jsdom": "^30.0.0",
     "prettier": "^3.10.2",

@@ -2,13 +2,18 @@ import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
 import { firstValueFrom, type Observable } from 'rxjs';
-import { $ZodError } from 'zod/v4/core';
-import { MyTopicDefinition, type MyTopic } from './defs/MyTopic';
+import { ZodError } from 'zod';
+import { defineTopic } from '../api/kafka/define-topic';
+import { MyTestTopicDefinition, type MyTestTopicRecord } from '../api/kafka/MyTestTopic';
 import { KafkaService } from './kafka-service';
 
 describe('KafkaService', () => {
-  const endpoint = '/api/kafka/my-topic';
-  const input = { id: 9223372036854775807n, status: 'NEW', note: null } as const;
+  const endpoint = '/api/kafka/MyTestTopic';
+  const order = { key: 'order-42', value: { status: 'PAID', expedited: true } } as const;
+  const inventory = {
+    key: 'sku-42',
+    value: { availability: 'IN_STOCK', sellable: true, quantity: 12 },
+  } as const;
   let kafka: KafkaService;
   let http: HttpTestingController;
 
@@ -25,56 +30,76 @@ describe('KafkaService', () => {
     vi.restoreAllMocks();
   });
 
-  it('uses the registry to type the topic and its user payload', () => {
-    expectTypeOf((fullPayload: MyTopic) => {
-      expectTypeOf(kafka.send('MyTopic', input)).toEqualTypeOf<Observable<string>>();
-      // @ts-expect-error The topic must be registered.
-      kafka.send('UnknownTopic', input);
-      // @ts-expect-error The payload must use the registered topic's field types.
-      kafka.send('MyTopic', { ...input, id: 1 });
-      // @ts-expect-error The service generates the timestamp.
-      kafka.send('MyTopic', fullPayload);
+  it('correlates topics with caller inputs and checks factory declarations', () => {
+    expectTypeOf((record: MyTestTopicRecord) => {
+      expectTypeOf(kafka.send('MyTestTopic', order)).toEqualTypeOf<Observable<string>>();
+      kafka.send('MyTestTopic2', inventory);
+      // @ts-expect-error Unknown topic.
+      kafka.send('UnknownTopic', order);
+      // @ts-expect-error The payload belongs to another topic.
+      kafka.send('MyTestTopic', inventory);
+      // @ts-expect-error The field is required and enum values are literal types.
+      kafka.send('MyTestTopic', { key: 'order-42', value: { status: 'NEW' } });
+      // @ts-expect-error Callers cannot supply a generated field even through a variable.
+      kafka.send('MyTestTopic', record);
+
+      const validator = MyTestTopicDefinition.validator;
+      defineTopic(validator, { factory: { timestampMs: () => 123 } });
+      // @ts-expect-error Factories must be nested under the factory key.
+      defineTopic(validator, { timestampMs: () => 123 });
+      // @ts-expect-error A timestamp factory must return a number.
+      defineTopic(validator, { factory: { timestampMs: () => '123' } });
+      // @ts-expect-error A factory must be callable without arguments.
+      defineTopic(validator, { factory: { timestampMs: (value: number) => value } });
+      // @ts-expect-error A factory cannot be undefined.
+      defineTopic(validator, { factory: { timestampMs: undefined } });
+      const unrelatedFactory = { nonexistent: () => true };
+      // @ts-expect-error Only declared top-level fields can be generated.
+      defineTopic(validator, { factory: unrelatedFactory });
+      const optionalFactory = {} as { timestampMs?: () => number };
+      // @ts-expect-error Factory presence must be known to determine the caller input.
+      defineTopic(validator, { factory: optionalFactory });
     }).toBeFunction();
   });
 
-  it('posts the completed record with exact long values on each subscription', async () => {
-    const generate = vi
-      .spyOn(MyTopicDefinition.options.timestamp, 'generate')
-      .mockReturnValueOnce(1234n)
-      .mockReturnValueOnce(5678n);
-    const send = kafka.send('MyTopic', input);
+  it('posts the completed validator output in records and regenerates on each subscription', async () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1234);
+    const send = kafka.send('MyTestTopic', order);
     http.expectNone(endpoint);
-    expect(generate).not.toHaveBeenCalled();
 
     const first = firstValueFrom(send);
     const request = http.expectOne({ method: 'POST', url: endpoint });
     expect(request.request.headers.get('Content-Type')).toBe('application/json');
-    expect(request.request.body).toBe(
-      '{"id":9223372036854775807,"status":"NEW","note":null,"timestamp":1234}',
-    );
+    expect(request.request.body).toEqual({ records: [{ ...order, timestampMs: 1234 }] });
     request.flush('accepted');
     await expect(first).resolves.toBe('accepted');
 
+    clock.mockReturnValue(5678);
     const second = firstValueFrom(send);
     const retry = http.expectOne({ method: 'POST', url: endpoint });
-    expect(retry.request.body).toBe(
-      '{"id":9223372036854775807,"status":"NEW","note":null,"timestamp":5678}',
-    );
+    expect(retry.request.body).toEqual({ records: [{ ...order, timestampMs: 5678 }] });
     retry.flush('');
     await expect(second).resolves.toBe('');
-    expect(generate).toHaveBeenCalledTimes(2);
   });
 
-  it('rejects invalid user or generated values before making a request', async () => {
-    const generate = vi
-      .spyOn(MyTopicDefinition.options.timestamp, 'generate')
-      .mockReturnValue(2n ** 63n);
-    await expect(
-      firstValueFrom(kafka.send('MyTopic', { ...input, id: 2n ** 63n })),
-    ).rejects.toBeInstanceOf($ZodError);
-    expect(generate).not.toHaveBeenCalled();
-    await expect(firstValueFrom(kafka.send('MyTopic', input))).rejects.toBeInstanceOf($ZodError);
-    expect(generate).toHaveBeenCalledTimes(1);
+  it('sends records for topics without factories unchanged', async () => {
+    const response = firstValueFrom(kafka.send('MyTestTopic2', inventory));
+    const request = http.expectOne({ method: 'POST', url: '/api/kafka/MyTestTopic2' });
+    expect(request.request.body).toEqual({ records: [inventory] });
+    request.flush('accepted');
+    await expect(response).resolves.toBe('accepted');
+  });
+
+  it('does not send invalid input or invalid generated values', async () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Number.MAX_SAFE_INTEGER + 1);
+    const invalidInput = { ...order, timestampMs: 0 };
+    // @ts-expect-error Simulate untyped input containing a generated field.
+    const rejected = firstValueFrom(kafka.send('MyTestTopic', invalidInput));
+    await expect(rejected).rejects.toBeInstanceOf(ZodError);
+    expect(clock).not.toHaveBeenCalled();
+
+    await expect(firstValueFrom(kafka.send('MyTestTopic', order))).rejects.toBeInstanceOf(ZodError);
+    expect(clock).toHaveBeenCalled();
     http.expectNone(endpoint);
   });
 });

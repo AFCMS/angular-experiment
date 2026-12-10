@@ -1,75 +1,54 @@
-import { fromAvro, type AvroSchema } from '@afcms/avro-zod';
 import { readFile, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, relative, sep } from 'node:path';
+import { compileTopicSchema } from './json-schema-to-zod.ts';
 import { findFiles, readTextIfExists } from './utils/files.ts';
-import {
-  exportedVariables,
-  formatTypeScript,
-  replaceVariableStatement,
-} from './utils/typescript.ts';
+import { formatTypeScript, updateTopicModule } from './utils/typescript.ts';
 
-const definitionsDirectory = join(import.meta.dirname, '../src/app/kafka/defs');
-const schemaExtension = '.json';
-
-interface TopicModule {
-  readonly specifier: string;
-  readonly exports: ReadonlySet<string>;
-}
+const topicsDirectory = join(import.meta.dirname, '../src/app/api/kafka');
+const schemaExtension = '.schema.json';
 
 function importSpecifier(directory: string, path: string): string {
   const specifier = relative(directory, path).split(sep).join('/');
   return specifier.startsWith('../') ? specifier : `./${specifier}`;
 }
 
-export async function generateKafka(directory = definitionsDirectory) {
+export async function generateKafka(directory = topicsDirectory) {
   const files = await findFiles(directory, schemaExtension);
-  if (files.length === 0) throw new Error(`No ${schemaExtension} schemas found in ${directory}.`);
+  if (files.length === 0) throw new Error(`No ${schemaExtension} files found in ${directory}.`);
 
-  const corePath = join(directory, '../core.ts');
-  const topics = new Map<string, TopicModule>();
+  const topics = new Map<string, string>();
   const updates = new Map<string, string>();
   const registryPath = join(directory, 'registry.ts');
   for (const file of files) {
     const name = basename(file, schemaExtension);
     const path = join(dirname(file), `${name}.ts`);
     if (!/^[A-Za-z_$][\w$]*$/.test(name)) {
-      throw new Error(
-        `${file}: filename must be a TypeScript identifier, such as MyTopic${schemaExtension}.`,
-      );
+      throw new Error(`${file}: topic name must be a TypeScript identifier.`);
     }
-    if (path === registryPath) {
-      throw new Error(`${file}: registry.ts is reserved for the schema registry.`);
-    }
-    if (topics.has(name)) {
-      throw new Error(`${file}: duplicate topic name ${name} in the schema registry.`);
-    }
+    if (path === registryPath) throw new Error(`${file}: registry.ts is reserved.`);
+    if (topics.has(name)) throw new Error(`${file}: duplicate Kafka topic name ${name}.`);
 
-    const sourcePath = relative(directory, file).split(sep).join('/');
     try {
-      const schema: unknown = JSON.parse(await readFile(file, 'utf8'));
-      if (!schema || typeof schema !== 'object' || !('type' in schema) || schema.type !== 'record') {
-        throw new Error('Kafka topics require an Avro record schema.');
-      }
-      fromAvro(schema as AvroSchema);
-      const declaration = `export const ${name}Avro = ${JSON.stringify(schema, null, 2)} as const satisfies AvroSchema;`;
+      const { validator, hasTimestamp } = compileTopicSchema(
+        JSON.parse(await readFile(file, 'utf8')),
+      );
+      const defaults = hasTimestamp ? '{ timestampMs: () => Date.now() }' : '{}';
+      const generated = await formatTypeScript(
+        path,
+        topicModule(
+          name,
+          validator,
+          defaults,
+          importSpecifier(dirname(path), join(directory, 'define-topic.ts')),
+        ),
+      );
       const existing = await readTextIfExists(path);
       const content =
         existing === undefined
-          ? await formatTypeScript(
-              path,
-              topicModule(name, sourcePath, declaration, importSpecifier(dirname(path), corePath)),
-            )
-          : replaceVariableStatement(
-              path,
-              existing,
-              `${name}Avro`,
-              await formatTypeScript(path, declaration),
-            );
+          ? generated
+          : updateTopicModule(path, existing, generated, `${name}Definition`);
       if (content !== existing) updates.set(path, content);
-      topics.set(name, {
-        specifier: importSpecifier(directory, path),
-        exports: exportedVariables(path, content),
-      });
+      topics.set(name, importSpecifier(directory, path));
     } catch (error) {
       throw new Error(`${file}: ${error instanceof Error ? error.message : String(error)}`, {
         cause: error,
@@ -77,84 +56,58 @@ export async function generateKafka(directory = definitionsDirectory) {
     }
   }
 
-  const registry = await formatTypeScript(
-    registryPath,
-    registryModule(
-      topics,
-      importSpecifier(directory, corePath),
-      importSpecifier(directory, join(directory, '../utils/field-options-from-generators.ts')),
-    ),
-  );
+  const registry = await formatTypeScript(registryPath, registryModule(topics));
   if (registry !== (await readTextIfExists(registryPath))) updates.set(registryPath, registry);
 
-  // Validate all inputs and existing declarations before writing any changes.
+  // Validate every source and replacement before writing any generated modules.
   for (const [path, content] of updates) await writeFile(path, content, 'utf8');
   return { total: topics.size, updated: updates.size };
 }
 
 function topicModule(
   name: string,
-  sourcePath: string,
-  declaration: string,
+  validator: string,
+  defaults: string,
   coreSpecifier: string,
 ): string {
-  return `// Only the ${name}Avro declaration is generated by scripts/generate_kafka.ts.
-// Source: ${JSON.stringify(sourcePath)}
-import type { AvroSchema } from '@afcms/avro-zod';
-import type * as z from 'zod/v4/core';
-import { kafkaFromAvro } from ${JSON.stringify(coreSpecifier)};
+  return `import * as z from 'zod';
+import { defineTopic, type TopicInput } from ${JSON.stringify(coreSpecifier)};
 
-${declaration}
+export const ${name}Definition = defineTopic(
+  ${validator},
+  {
+    factory: ${defaults},
+  },
+);
 
-// Configure field generators by hand. Each is evaluated for every send, including presets.
-export const ${name}Definition = kafkaFromAvro(${name}Avro, {});
-export type ${name} = z.output<typeof ${name}Definition.validator>;
+export type ${name}Record = z.output<typeof ${name}Definition.validator>;
+export type ${name}Input = TopicInput<typeof ${name}Definition>;
 `;
 }
 
-function registryModule(
-  topics: ReadonlyMap<string, TopicModule>,
-  coreSpecifier: string,
-  legacyAdapterSpecifier: string,
-): string {
-  const imports = new Set<string>();
-  const entries: string[] = [];
-  for (const [name, { specifier, exports }] of topics) {
-    const key = name === '__proto__' ? "['__proto__']" : name;
-    const definition = `${name}Definition`;
-    const avro = `${name}Avro`;
-    const factories = `${name}GeneratedParameters`;
-    const source = JSON.stringify(specifier);
-    if (exports.has(definition)) {
-      imports.add(`import { ${definition} } from ${source};`);
-      entries.push(`  ${key}: ${definition},`);
-      continue;
-    }
-
-    // Keep older modules intact; their registry entry can adapt their existing exports.
-    imports.add(`import { kafkaFromAvro } from ${JSON.stringify(coreSpecifier)};`);
-    if (exports.has(factories)) {
-      imports.add(
-        `import { fieldOptionsFromGenerators } from ${JSON.stringify(legacyAdapterSpecifier)};`,
-      );
-      imports.add(`import { ${avro}, ${factories} } from ${source};`);
-      entries.push(`  ${key}: kafkaFromAvro(${avro}, fieldOptionsFromGenerators(${factories})),`);
-    } else {
-      imports.add(`import { ${avro} } from ${source};`);
-      entries.push(`  ${key}: kafkaFromAvro(${avro}),`);
-    }
-  }
-
-  return `// Generated by scripts/generate_kafka.ts. Do not edit.
-${[...imports].join('\n')}
+function registryModule(topics: ReadonlyMap<string, string>): string {
+  const entries = [...topics].map(([name, path]) => ({ name, path, key: JSON.stringify(name) }));
+  return `import * as z from 'zod';
+${entries.map(({ name, path }) => `import { ${name}Definition } from ${JSON.stringify(path)};`).join('\n')}
 
 export const registry = {
-${entries.join('\n')}
+${entries.map(({ name, key }) => `  [${key}]: ${name}Definition,`).join('\n')}
 } as const;
+
+export const kafkaStepDataSchemas = [
+${entries
+  .map(
+    ({ key }) => `  z.strictObject({
+    topic: z.literal(${key}),
+    payload: registry[${key}].inputValidator,
+  }),`,
+  )
+  .join('\n')}
+] as const;
 `;
 }
 
 if (import.meta.main) {
   const { total, updated } = await generateKafka();
-  console.log(`Generated ${total} topic module(s) and registry, ${updated} file(s) updated.`);
+  console.log(`Generated ${total} topic module(s) and registry; ${updated} file(s) updated.`);
 }

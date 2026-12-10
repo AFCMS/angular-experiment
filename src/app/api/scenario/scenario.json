@@ -1,0 +1,23 @@
+{
+  "$schema": "./scenario.schema.json",
+  "name": "aa",
+  "steps": [
+    {
+      "type": "delay",
+      "duration": 3
+    },
+    {
+      "type": "kafka",
+      "data": {
+        "topic": "MyTestTopic2",
+        "payload": {
+          "key": "aa",
+          "value": {
+            "availability": "IN_STOCK",
+            "sellable": true
+          }
+        }
+      }
+    }
+  ]
+}

@@ -1,102 +1,69 @@
 # Kafka relay playground
 
-Small Angular Material cells backed by Avro-derived Zod schemas.
+An Angular Kafka relay client with draft 2020-12 JSON Schemas, generated Zod validators, and typed scenario files. No relay server or scenario runner is included.
+
+## Generate topic and scenario schemas
+
+Edit or add a `.schema.json` file in [the Kafka topic directory](src/app/api/kafka), then run:
 
 ```sh
-pnpm start
-pnpm build
-pnpm test --watch=false
+pnpm generate
 pnpm typecheck
 ```
 
-## Generate topic modules
+The filename (without `.schema.json`) is the topic name. Names must be unique TypeScript identifiers. Each source schema describes one complete Kafka record, including fields filled by factories. The generator produces a topic module next to the source with a full record validator, an input validator, and inferred `Record` and `Input` types named for the topic. [The registry](src/app/api/kafka/registry.ts) is generated from those modules. Commit the sources and generated files together.
 
-After adding or editing an Avro schema in [src/app/kafka/defs](src/app/kafka/defs), run generation manually:
+The supported draft 2020-12 subset is closed objects (`properties`, `required`, and `additionalProperties: false`), arrays with `items`, strings and string enums, booleans, nulls, numbers, and integers with optional inclusive bounds. As in Zod's `fromJSONSchema`, integers are limited to JavaScript's safe-integer range even without explicit bounds. `title` and non-empty `description` are carried through. Unsupported keywords fail generation instead of being ignored.
 
-```sh
-pnpm generate:kafka
-```
+## Generate fields at send time
 
-Start, build, watch, type checks, and tests do not regenerate application files. The generator takes no arguments and reads only `.json` files under the definitions directory, including nested folders. Each schema must declare an Avro record. For example, [MyTopic.json](src/app/kafka/defs/MyTopic.json) produces [MyTopic.ts](src/app/kafka/defs/MyTopic.ts), which exports `MyTopicAvro`, `MyTopicDefinition`, and the inferred `MyTopic` payload type. Exports use the filename, not the Avro record name.
+A declared top-level numeric `timestampMs` field gets a `() => Date.now()` factory when the factory map is empty. Edit the `factory` object in the second argument to `defineTopic` to configure generated fields. For example, replace the `timestampMs` entry in [MyTestTopic.ts](src/app/api/kafka/MyTestTopic.ts) with `timestampMs: () => 1_700_000_000_000`.
 
-It also regenerates [registry.ts](src/app/kafka/defs/registry.ts), which maps topic names to their typed definitions. Each entry has the Avro declaration, field options, a full `validator`, and a `userValidator` that excludes generated fields. Topic filenames must be valid TypeScript identifiers and unique across folders; the root name `registry` is reserved. Removing a schema removes its registry entry without deleting its topic module.
+Regeneration updates the inline validator and leaves non-empty factory maps untouched. Factories are synchronous, take no arguments, and must return the type of the corresponding top-level field. A field with a factory must not be supplied by callers.
 
-New modules start with empty field options. Edit them by hand in the topic's TypeScript file to configure generators:
+## Send a record
 
-```ts
-export const MyTopicDefinition = kafkaFromAvro(MyTopicAvro, {
-  timestamp: { generate: () => BigInt(Date.now()) },
-});
-```
-
-Field names and generator return types are checked against the inferred topic type. To use the generators in a cell, spread `getFieldGenerators(MyTopicDefinition.options)` into its defaults. The cell runs the generators on every send and excludes their fields from presets and editable fields.
-
-On existing modules, regeneration replaces only the Avro declaration. Factories, imports, comments, and other handwritten code stay untouched. The generator validates all schemas before writing and only updates changed files. Commit both the `.json` sources and their generated TypeScript files.
-
-Run generator tests independently with `pnpm test:scripts`. The full `pnpm test --watch=false` command runs them before the Angular tests. Scripts use Node's built-in TypeScript support and the project's Node 26 runtime.
-
-## Export topic JSON Schemas
-
-After generating the topic registry, export it to a JSON file outside the definitions directory:
-
-```sh
-node --run generate:kafka:json-schema > kafka-topics.schema.json
-```
-
-The output is an array with one `{ "topic": "...", "schema": { ... } }` entry per registered topic. Each `schema` describes the full payload, including generated fields. Avro longs are described as JSON integers, without their 64-bit bounds; types without a default relay encoding, such as `bytes` and `fixed`, are left unconstrained.
-
-## Configure a cell
-
-[MyTopicsConfig.ts](src/app/kafka/MyTopicsConfig.ts) is the working example:
+Inject `KafkaService`, then subscribe to the request:
 
 ```ts
-import { getFieldGenerators } from './core';
-import { MyTopicDefinition } from './defs/MyTopic';
-
-export const eventCell = defineKafkaCell(MyTopicDefinition.validator, {
-  title: 'Events',
-  endpoint: '/api/kafka/events',
-  defaults: {
-    id: 1n,
-    status: 'NEW',
-    note: null,
-    ...getFieldGenerators(MyTopicDefinition.options),
-  },
-  fields: {
-    id: true,
-    note: { complete: (query) => findNotes(query) },
-  },
-  presets: {
-    'Send DONE': { id: 1n, status: 'DONE', note: 'Processed' },
-  },
-});
+kafka
+  .send('MyTestTopic', {
+    key: 'order-42',
+    value: { status: 'PAID', expedited: true },
+  })
+  .subscribe();
 ```
 
-Avro v2 produces Zod Core schemas. The shared adapter uses Core parsing and introspection, while continuing to accept Classic Zod objects. For direct validation, use `parse(MyTopicDefinition.validator, value)` from `zod/v4/core`. Use `MyTopicDefinition.userValidator` for input that must not contain generated fields.
+Each subscription validates the input, runs the topic factories, validates the completed record, and posts `{ records: [record] }` to `/api/kafka/MyTestTopic`. The response is text. Configure your relay or development proxy to serve those endpoints.
 
-- Defaults are complete and typed from the schema. A function means a fresh value on every send.
-- Presets are named complete payloads, excluding fields supplied by dynamic factories. Clicking a preset sends it immediately, independently of edits.
-- Only keys in `fields` can be edited. Use `true` to infer the control and label from the schema. Omitted fields stay fixed.
-- `fields` and `presets` are optional, so a cell can simply send its defaults.
-- Enum fields automatically become selects. Optional `label` and `options` override their presentation.
-- Text `complete(query)` handlers can return arrays, Promises, or RxJS Observables. Results retain the schema's string type. Lookups are debounced, stale results discarded, and lookup failures recover on the next query.
-- The compact `null` toggle preserves the difference between null and an empty string.
-- Nested or specialized values use `{ parse: (text) => value, format: (value) => text }`, with both directions typed against the field.
+[MyTestTopic](src/app/api/kafka/MyTestTopic.schema.json) models order status updates. [MyTestTopic2](src/app/api/kafka/MyTestTopic2.schema.json) models product availability.
 
-Import [KafkaCell](src/app/kafka/kafka-cell.ts) and bind the definition:
+## Validate a scenario
 
-```html
-<app-kafka-cell [definition]="eventCell" />
+[ScenarioSchema](src/app/api/scenario/core.ts) validates delay and Kafka steps. Kafka steps use the same per-topic input validators as the service. They do not include generated fields.
+
+```json
+{
+  "name": "Order update",
+  "steps": [
+    { "type": "delay", "duration": 250 },
+    {
+      "type": "kafka",
+      "data": {
+        "topic": "MyTestTopic",
+        "payload": {
+          "key": "order-42",
+          "value": { "status": "PAID", "expedited": true }
+        }
+      }
+    }
+  ]
+}
 ```
 
-Add your cells to [KafkaWorkspace](src/app/kafka/kafka-workspace.ts) and its [template](src/app/kafka/kafka-workspace.html). Each instance has independent state and automatically generated input IDs.
+Use [scenario.schema.json](src/app/api/scenario/scenario.schema.json) for editor validation. `pnpm generate` refreshes it after regenerating the Kafka topic modules.
 
-## Connect the relay
-
-Replace the example `/api/kafka/my-topic` route with your relay endpoint or configure a development proxy. No backend is included.
-
-For programmatic sends, inject `KafkaService` and subscribe to the result of `kafka.send('MyTopic', { id: 1n, status: 'NEW', note: null })`. Each subscription calls `completeKafkaPayload` to validate the user fields, generate the missing fields, and validate the complete record before posting. The service uses the registry key as the URL segment under `/api/kafka/`, with `my-topic` as the route for `MyTopic`.
-
-Requests use POST with JSON. The default serializer preserves `bigint` values as exact JSON integer tokens. Optional `headers` and a typed `serialize(payload)` callback support relay-specific envelopes, tagged unions, string longs, or byte encodings.
-
-All outgoing payloads are validated before HTTP runs. Invalid submissions focus the first invalid field, duplicate sends are blocked while pending, and requests are canceled when their cell is destroyed.
+```sh
+pnpm test --watch=false
+pnpm build
+```
