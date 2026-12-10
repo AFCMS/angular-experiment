@@ -8,7 +8,6 @@ import { MyTestTopicDefinition } from '../src/app/api/kafka/MyTestTopic.ts';
 import { MyTestTopic2Definition } from '../src/app/api/kafka/MyTestTopic2.ts';
 import { ScenarioSchema } from '../src/app/api/scenario/core.ts';
 import { generateKafka } from './generate_kafka.ts';
-import { compileTopicSchema } from './json-schema-to-zod.ts';
 
 const schema = {
   $schema: 'https://json-schema.org/draft/2020-12/schema',
@@ -17,20 +16,6 @@ const schema = {
   properties: { key: { type: 'string' }, timestampMs: { type: 'integer', minimum: 0 } },
   required: ['key', 'timestampMs'],
 };
-
-test('emits native integers and singleton literals like the Zod importer', () => {
-  const { validator } = compileTopicSchema({
-    ...schema,
-    properties: {
-      ...schema.properties,
-      count: { type: 'integer' },
-      status: { type: 'string', enum: ['READY'] },
-    },
-  });
-  assert.match(validator, /"count": z\.int\(\)/);
-  assert.match(validator, /"timestampMs": z\.int\(\)\.min\(0\)/);
-  assert.match(validator, /"status": z\.literal\("READY"\)/);
-});
 
 test('generated sample validators export the same schemas as the Zod importer', async () => {
   const topics = {
@@ -44,7 +29,7 @@ test('generated sample validators export the same schemas as the Zod importer', 
   }
 });
 
-test('regenerates topic validators without overwriting handwritten factories', async (t) => {
+test('regenerates inline JSON Schemas without overwriting handwritten factories', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'kafka-codegen-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   await mkdir(join(directory, 'nested'));
@@ -60,13 +45,14 @@ test('regenerates topic validators without overwriting handwritten factories', a
 
   assert.deepEqual(await generateKafka(directory), { total: 1, updated: 2 });
   const empty = await readFile(output, 'utf8');
-  assert.match(empty, /defineTopic\(\s*z\./);
+  assert.match(empty, /defineTopic\(\s*\{\s*\$schema:/);
   assert.match(empty, /factory: \{\}/);
   assert.match(empty, /from ['"]\.\.\/define-topic\.ts['"]/);
 
   await writeFile(source, JSON.stringify(schema));
   assert.deepEqual(await generateKafka(directory), { total: 1, updated: 1 });
   const generated = await readFile(output, 'utf8');
+  assert.match(generated, /timestampMs: \{\s*type: ['"]integer['"],\s*minimum: 0/);
   assert.match(generated, /factory: \{\s*timestampMs: \(\) => Date\.now\(\)/);
   assert.doesNotMatch(generated, /\.\.\./);
   assert.doesNotMatch(generated, /^\s*\/\//m);
@@ -75,7 +61,7 @@ test('regenerates topic validators without overwriting handwritten factories', a
   await writeFile(source, JSON.stringify(withoutTimestamp));
   assert.deepEqual(await generateKafka(directory), { total: 1, updated: 1 });
   const removed = await readFile(output, 'utf8');
-  assert.doesNotMatch(removed, /timestampMs: z/);
+  assert.doesNotMatch(removed, /timestampMs: \{/);
   assert.match(removed, /factory: \{\s*timestampMs: \(\) => Date\.now\(\)/);
 
   const custom = generated.replace(

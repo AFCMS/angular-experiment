@@ -15,13 +15,14 @@
   },
   "private": true,
   "dependencies": {
+    "@afcms/schema-to-zod": "^0.1.0",
     "@angular/common": "^22.3.2",
     "@angular/compiler": "^22.3.2",
     "@angular/core": "^22.3.2",
     "@angular/platform-browser": "^22.3.2",
     "rxjs": "~7.8.2",
     "tslib": "^2.9.1",
-    "zod": "^4.6.7"
+    "zod": "~4.6.7"
   },
   "devDependencies": {
     "@angular/build": "^22.3.0",

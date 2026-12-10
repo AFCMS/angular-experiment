@@ -185,6 +185,9 @@ importers:
 
   .:
     dependencies:
+      '@afcms/schema-to-zod':
+        specifier: ^0.1.0
+        version: 0.1.0(zod@4.6.7)
       '@angular/common':
         specifier: ^22.3.2
         version: 22.3.2(@angular/core@22.3.2(@angular/compiler@22.3.2)(rxjs@7.8.2))(rxjs@7.8.2)
@@ -204,7 +207,7 @@ importers:
         specifier: ^2.9.1
         version: 2.9.1
       zod:
-        specifier: ^4.6.7
+        specifier: ~4.6.7
         version: 4.6.7
     devDependencies:
       '@angular/build':
@@ -236,6 +239,11 @@ importers:
         version: 5.1.2(@types/node@26.6.11)(jsdom@30.1.3)(vite@8.3.8(@types/node@26.6.11)(esbuild@0.28.2)(sass-embedded@1.108.2)(sass@1.108.2))
 
 packages:
+
+  '@afcms/schema-to-zod@0.1.0':
+    resolution: {integrity: sha512-3EW6aOHeJ2klmQ6WG75AxKsAk1SkIf5XlddWT43qXgCaDmOh7N4tSH/ZJBICsHsx7NmWJkfW9fFhUtgUOIlQPg==}
+    peerDependencies:
+      zod: ~4.6.7
 
   '@ampproject/remapping@2.3.0':
     resolution: {integrity: sha512-30iZtAPgz+LTIYoeivqYo853f02jBYSd5uGnGpkFV0M3xOt9aN73erkgYAmZU43x4VfqcnLxW9Kpg3R5LC4YYw==}
@@ -2657,6 +2665,10 @@ packages:
     resolution: {integrity: sha512-g8W2D2kU6a8untc053fX1uVBKzM7yqAxW/3zwk83+6RyF2+SKOuV+c0wBDhUwzV1PaGapmZH+rmcUzPf+3CGwg==}
 
 snapshots:
+
+  '@afcms/schema-to-zod@0.1.0(zod@4.6.7)':
+    dependencies:
+      zod: 4.6.7
 
   '@ampproject/remapping@2.3.0':
     dependencies:

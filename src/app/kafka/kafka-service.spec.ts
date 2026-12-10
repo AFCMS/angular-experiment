@@ -43,22 +43,32 @@ describe('KafkaService', () => {
       // @ts-expect-error Callers cannot supply a generated field even through a variable.
       kafka.send('MyTestTopic', record);
 
-      const validator = MyTestTopicDefinition.validator;
-      defineTopic(validator, { factory: { timestampMs: () => 123 } });
+      expectTypeOf(MyTestTopicDefinition.createRecord(order)).toEqualTypeOf<MyTestTopicRecord>();
+      const schema = {
+        $schema: 'https://json-schema.org/draft/2020-12/schema',
+        type: 'object',
+        additionalProperties: false,
+        properties: { timestampMs: { type: 'integer' } },
+        required: ['timestampMs'],
+      } as const;
+      expectTypeOf<MyTestTopicRecord['value']['status']>().toEqualTypeOf<
+        'CREATED' | 'PAID' | 'CANCELLED'
+      >();
+      defineTopic(schema, { factory: { timestampMs: () => 123 } });
       // @ts-expect-error Factories must be nested under the factory key.
-      defineTopic(validator, { timestampMs: () => 123 });
+      defineTopic(schema, { timestampMs: () => 123 });
       // @ts-expect-error A timestamp factory must return a number.
-      defineTopic(validator, { factory: { timestampMs: () => '123' } });
+      defineTopic(schema, { factory: { timestampMs: () => '123' } });
       // @ts-expect-error A factory must be callable without arguments.
-      defineTopic(validator, { factory: { timestampMs: (value: number) => value } });
+      defineTopic(schema, { factory: { timestampMs: (value: number) => value } });
       // @ts-expect-error A factory cannot be undefined.
-      defineTopic(validator, { factory: { timestampMs: undefined } });
+      defineTopic(schema, { factory: { timestampMs: undefined } });
       const unrelatedFactory = { nonexistent: () => true };
       // @ts-expect-error Only declared top-level fields can be generated.
-      defineTopic(validator, { factory: unrelatedFactory });
+      defineTopic(schema, { factory: unrelatedFactory });
       const optionalFactory = {} as { timestampMs?: () => number };
       // @ts-expect-error Factory presence must be known to determine the caller input.
-      defineTopic(validator, { factory: optionalFactory });
+      defineTopic(schema, { factory: optionalFactory });
     }).toBeFunction();
   });
 

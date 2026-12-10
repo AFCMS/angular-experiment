@@ -11,7 +11,7 @@ pnpm generate
 pnpm typecheck
 ```
 
-The filename (without `.schema.json`) is the topic name. Names must be unique TypeScript identifiers. Each source schema describes one complete Kafka record, including fields filled by factories. The generator produces a topic module next to the source with a full record validator, an input validator, and inferred `Record` and `Input` types named for the topic. [The registry](src/app/api/kafka/registry.ts) is generated from those modules. Commit the sources and generated files together.
+The filename (without `.schema.json`) is the topic name. Names must be unique TypeScript identifiers. Each source schema describes one complete Kafka record, including fields filled by factories. The generator writes the schema as an object literal in `defineTopic`; `@afcms/schema-to-zod` converts that literal to a Zod validator at runtime and infers the record type. The topic module also exports the caller input type, which excludes fields supplied by factories. [The registry](src/app/api/kafka/registry.ts) is generated from those modules. Commit the sources and generated files together.
 
 The supported draft 2020-12 subset is closed objects (`properties`, `required`, and `additionalProperties: false`), arrays with `items`, strings and string enums, booleans, nulls, numbers, and integers with optional inclusive bounds. As in Zod's `fromJSONSchema`, integers are limited to JavaScript's safe-integer range even without explicit bounds. `title` and non-empty `description` are carried through. Unsupported keywords fail generation instead of being ignored.
 
@@ -19,7 +19,7 @@ The supported draft 2020-12 subset is closed objects (`properties`, `required`, 
 
 A declared top-level numeric `timestampMs` field gets a `() => Date.now()` factory when the factory map is empty. Edit the `factory` object in the second argument to `defineTopic` to configure generated fields. For example, replace the `timestampMs` entry in [MyTestTopic.ts](src/app/api/kafka/MyTestTopic.ts) with `timestampMs: () => 1_700_000_000_000`.
 
-Regeneration updates the inline validator and leaves non-empty factory maps untouched. Factories are synchronous, take no arguments, and must return the type of the corresponding top-level field. A field with a factory must not be supplied by callers.
+Regeneration updates the inline schema and leaves non-empty factory maps untouched. Factories are synchronous, take no arguments, and must return the type of the corresponding top-level field. A field with a factory must not be supplied by callers.
 
 ## Send a record
 

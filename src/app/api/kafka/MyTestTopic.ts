@@ -1,19 +1,42 @@
-import * as z from 'zod';
+import type * as z from 'zod';
 import { defineTopic, type TopicInput } from './define-topic.ts';
 
 export const MyTestTopicDefinition = defineTopic(
-  z
-    .strictObject({
-      key: z.string().describe('Order ID'),
-      value: z.strictObject({
-        status: z.enum(['CREATED', 'PAID', 'CANCELLED']),
-        expedited: z.boolean(),
-        note: z.string().optional(),
-      }),
-      timestampMs: z.int().describe('Unix time in milliseconds'),
-    })
-    .meta({ title: 'Order status update' })
-    .describe("Reports a change in an order's lifecycle."),
+  {
+    $schema: 'https://json-schema.org/draft/2020-12/schema',
+    title: 'Order status update',
+    description: "Reports a change in an order's lifecycle.",
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      key: {
+        type: 'string',
+        description: 'Order ID',
+      },
+      value: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          status: {
+            type: 'string',
+            enum: ['CREATED', 'PAID', 'CANCELLED'],
+          },
+          expedited: {
+            type: 'boolean',
+          },
+          note: {
+            type: 'string',
+          },
+        },
+        required: ['status', 'expedited'],
+      },
+      timestampMs: {
+        type: 'integer',
+        description: 'Unix time in milliseconds',
+      },
+    },
+    required: ['key', 'value', 'timestampMs'],
+  },
   {
     factory: {
       timestampMs: () => Date.now(),

@@ -20,3 +20,4 @@ minimumReleaseAgeExclude:
   - '@angular/platform-browser@22.2.6'
   - '@schematics/angular@22.2.7'
   - prettier@3.10.1
+  - '@afcms/schema-to-zod@0.1.0'

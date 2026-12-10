@@ -1,38 +1,58 @@
+import { fromJSONSchema, type InferJSONSchema, type JSONSchema } from '@afcms/schema-to-zod';
 import * as z from 'zod';
 
-type Factories<Shape extends z.core.$ZodShape> = {
-  [Field in keyof Shape]?: () => Exclude<z.output<Shape[Field]>, undefined>;
+export type TopicSchema = Extract<JSONSchema, object> & {
+  readonly $schema: 'https://json-schema.org/draft/2020-12/schema';
+  readonly type: 'object';
+  readonly properties: Readonly<Record<string, JSONSchema>>;
+  readonly additionalProperties: false;
+};
+
+type Factories<Payload> = {
+  [Field in keyof Payload]?: () => Exclude<Payload[Field], undefined>;
 };
 
 type KeysOfUnion<Value> = Value extends unknown ? keyof Value : never;
 
-export type TopicInput<Topic extends { inputValidator: z.ZodType; factories: object }> = z.input<
+function getRecordShape(validator: z.ZodType): z.core.$ZodShape {
+  if (!(validator instanceof z.ZodObject) || validator.def.catchall?._zod.def.type !== 'never') {
+    throw new TypeError('Expected a closed object schema for a Kafka record.');
+  }
+  return validator.shape;
+}
+
+export type TopicInput<Topic extends { inputValidator: z.ZodType; factories: object }> = z.output<
   Topic['inputValidator']
 > & {
   [Field in keyof Topic['factories']]?: never;
 };
 
 export function defineTopic<
-  const Shape extends z.core.$ZodShape,
-  const Generated extends Factories<NoInfer<Shape>>,
+  const Schema extends TopicSchema,
+  const Generated extends Factories<NoInfer<InferJSONSchema<Schema>>>,
 >(
-  validator: z.ZodObject<Shape, z.core.$strict>,
+  schema: Schema,
   {
     factory: factories,
   }: {
     factory: Generated &
       Record<keyof Generated, () => unknown> &
-      Record<Exclude<KeysOfUnion<Generated>, keyof Generated & keyof Shape>, never>;
+      Record<
+        Exclude<KeysOfUnion<Generated>, keyof Generated & keyof InferJSONSchema<Schema>>,
+        never
+      >;
   },
 ) {
-  // The factory map has only known, required own keys. Remove exactly those keys from the shape.
+  const validator = fromJSONSchema(schema);
   const entries = Object.entries(factories) as [string, () => unknown][];
-  const callerFields = Object.entries(validator.shape).filter(
+  const callerFields = Object.entries(getRecordShape(validator)).filter(
     ([field]) => !Object.hasOwn(factories, field),
   );
-  const inputValidator = z.strictObject(
-    Object.fromEntries(callerFields) as Omit<Shape, keyof Generated>,
-  );
+  // The converter exposes the output type, but not the individual Zod field types.
+  const callerValidator: z.ZodType = z.strictObject(Object.fromEntries(callerFields));
+  const inputValidator = callerValidator as z.ZodType<
+    Omit<InferJSONSchema<Schema>, keyof Generated>
+  >;
 
   function createRecord(input: unknown) {
     const fields = inputValidator.parse(input);

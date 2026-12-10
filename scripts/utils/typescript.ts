@@ -25,7 +25,7 @@ function topicParts(path: string, content: string, name: string) {
     );
   }
 
-  const [validator, options] = call.arguments;
+  const [schema, options] = call.arguments;
   const factory = ts.isObjectLiteralExpression(options)
     ? options.properties.find(
         (property): property is ts.PropertyAssignment =>
@@ -36,7 +36,7 @@ function topicParts(path: string, content: string, name: string) {
     : undefined;
   return {
     source,
-    validator,
+    schema,
     factory: factory && ts.isObjectLiteralExpression(factory) ? factory : undefined,
   };
 }
@@ -60,5 +60,5 @@ export function updateTopicModule(path: string, existing: string, generated: str
     const seeded = trivia.trim() ? `{ ${entry},${trivia}}` : `{ ${entry} }`;
     content = replace(content, factory, seeded);
   }
-  return replace(content, current.validator, next.validator.getText(next.source));
+  return replace(content, current.schema, next.schema.getText(next.source));
 }

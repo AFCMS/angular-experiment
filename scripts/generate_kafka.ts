@@ -1,8 +1,8 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, relative, sep } from 'node:path';
-import { compileTopicSchema } from './json-schema-to-zod.ts';
 import { findFiles, readTextIfExists } from './utils/files.ts';
 import { formatTypeScript, updateTopicModule } from './utils/typescript.ts';
+import { validateTopicSchema } from './validate-topic-schema.ts';
 
 const topicsDirectory = join(import.meta.dirname, '../src/app/api/kafka');
 const schemaExtension = '.schema.json';
@@ -29,15 +29,18 @@ export async function generateKafka(directory = topicsDirectory) {
     if (topics.has(name)) throw new Error(`${file}: duplicate Kafka topic name ${name}.`);
 
     try {
-      const { validator, hasTimestamp } = compileTopicSchema(
-        JSON.parse(await readFile(file, 'utf8')),
-      );
+      const schema: unknown = JSON.parse(await readFile(file, 'utf8'));
+      validateTopicSchema(schema);
+      const timestamp = schema.properties['timestampMs'];
+      const hasTimestamp =
+        typeof timestamp === 'object' &&
+        (timestamp.type === 'integer' || timestamp.type === 'number');
       const defaults = hasTimestamp ? '{ timestampMs: () => Date.now() }' : '{}';
       const generated = await formatTypeScript(
         path,
         topicModule(
           name,
-          validator,
+          JSON.stringify(schema, null, 2),
           defaults,
           importSpecifier(dirname(path), join(directory, 'define-topic.ts')),
         ),
@@ -66,15 +69,15 @@ export async function generateKafka(directory = topicsDirectory) {
 
 function topicModule(
   name: string,
-  validator: string,
+  schema: string,
   defaults: string,
   coreSpecifier: string,
 ): string {
-  return `import * as z from 'zod';
+  return `import type * as z from 'zod';
 import { defineTopic, type TopicInput } from ${JSON.stringify(coreSpecifier)};
 
 export const ${name}Definition = defineTopic(
-  ${validator},
+  ${schema},
   {
     factory: ${defaults},
   },
