@@ -1,0 +1,156 @@
+import * as z from 'zod';
+
+export type EndpointMethod = 'get' | 'post' | 'put' | 'delete';
+
+type URLValue = string | number | boolean;
+type EndpointSchemas = {
+  path: z.ZodType<Record<string, URLValue>>;
+  query: z.ZodType<Record<string, URLValue | readonly URLValue[] | undefined>>;
+  body: z.ZodType;
+  response: z.ZodType;
+};
+
+export type EndpointDefinition = {
+  [Method in EndpointMethod]?: EndpointSchemas &
+    (Method extends 'get' ? { body: z.ZodType<undefined> } : unknown);
+};
+
+type PathKeys<Endpoint extends string> = Endpoint extends `${string}{${infer Key}}${infer Rest}`
+  ? Key | PathKeys<Rest>
+  : never;
+
+// An empty strict Zod object has no fields despite its string index signature.
+type ParsedPathKeys<Path> = Path extends Record<string, never> ? never : keyof Path;
+
+type CheckedPath<Endpoint extends string, Schemas> = Schemas extends EndpointSchemas
+  ? z.output<Schemas['path']> extends Record<PathKeys<Endpoint>, URLValue>
+    ? Exclude<ParsedPathKeys<z.output<Schemas['path']>>, PathKeys<Endpoint>> extends never
+      ? PathKeys<Endpoint> extends ParsedPathKeys<z.output<Schemas['path']>>
+        ? Schemas
+        : never
+      : never
+    : never
+  : never;
+
+function defineRegistry<const Entries extends Record<string, EndpointDefinition>>(
+  entries: Entries & {
+    [Endpoint in keyof Entries]: Endpoint extends `/${string}`
+      ? {
+          [Method in keyof Entries[Endpoint]]: Method extends EndpointMethod
+            ? CheckedPath<Endpoint, Entries[Endpoint][Method]>
+            : never;
+        }
+      : never;
+  },
+): Entries {
+  return entries;
+}
+
+export const Registry = defineRegistry({
+  '/ma/route/{routeId}/stop': {
+    post: {
+      path: z.strictObject({
+        routeId: z.string().min(1),
+      }),
+      query: z.strictObject({
+        count: z.int().optional(),
+      }),
+      body: z.strictObject({
+        stopId: z.string(),
+        timestamp: z.number(),
+      }),
+      response: z.undefined(),
+    },
+  },
+});
+
+type RestRegistry = typeof Registry;
+type RegistryEndpoint = keyof RestRegistry;
+type SchemasFor<
+  Endpoint extends RegistryEndpoint,
+  Method extends keyof RestRegistry[Endpoint],
+> = Extract<RestRegistry[Endpoint][Method], EndpointSchemas>;
+
+type RouteParams<Schemas extends EndpointSchemas> = {
+  path: z.input<Schemas['path']>;
+  query: z.input<Schemas['query']>;
+};
+
+type BodyParam<Schema extends z.ZodType> =
+  undefined extends z.input<Schema> ? { body?: z.input<Schema> } : { body: z.input<Schema> };
+
+// A union of tuples preserves the correlation between the method, endpoint and params.
+type RestArgs<WithBody extends boolean> = {
+  [Endpoint in RegistryEndpoint]: {
+    [Method in keyof RestRegistry[Endpoint]]: [
+      method: Method,
+      endpoint: Endpoint,
+      params: RouteParams<SchemasFor<Endpoint, Method>> &
+        (WithBody extends true ? BodyParam<SchemasFor<Endpoint, Method>['body']> : unknown),
+    ];
+  }[keyof RestRegistry[Endpoint]];
+}[RegistryEndpoint];
+
+type RestResult<Args extends RestArgs<true>> = Args extends [
+  infer Method,
+  infer Endpoint extends RegistryEndpoint,
+  unknown,
+]
+  ? Method extends keyof RestRegistry[Endpoint]
+    ? z.output<SchemasFor<Endpoint, Method>['response']>
+    : never
+  : never;
+
+function getSchemas(method: EndpointMethod, endpoint: RegistryEndpoint): EndpointSchemas {
+  const definition: EndpointDefinition | undefined = Registry[endpoint];
+  const schemas = definition?.[method];
+  if (!schemas) throw new TypeError(`Unregistered REST operation: ${method} ${endpoint}`);
+  return schemas;
+}
+
+export function buildRoute(...[method, endpoint, params]: RestArgs<false>): string {
+  const schemas = getSchemas(method, endpoint);
+  const path = schemas.path.parse(params.path);
+  const query = schemas.query.parse(params.query);
+  const pathname = endpoint.replace(/\{([^{}]+)\}/g, (_, key: string) =>
+    encodeURIComponent(String(path[key])),
+  );
+
+  // The URL parser would remove these segments and change the requested route.
+  if (/(?:^|\/)\.{1,2}(?:\/|$)/.test(pathname)) {
+    throw new TypeError('REST routes cannot contain dot segments.');
+  }
+
+  // Only the path and query are returned; this origin is never used for a request.
+  const url = new URL('https://route.invalid');
+  url.pathname = pathname;
+  for (const [key, values] of Object.entries(query)) {
+    if (values === undefined) continue;
+    for (const value of Array.isArray(values) ? values : [values]) {
+      url.searchParams.append(key, String(value));
+    }
+  }
+  return url.pathname + url.search;
+}
+
+export function fetchRest<Args extends RestArgs<true>>(...args: Args): Promise<RestResult<Args>>;
+export async function fetchRest(...args: RestArgs<true>): Promise<unknown> {
+  const [method, endpoint, params] = args;
+  const route = buildRoute(...args);
+  const schemas = getSchemas(method, endpoint);
+  const body = await schemas.body.parseAsync(params.body);
+  const response = await fetch(route, {
+    method: method.toUpperCase(),
+    ...(body === undefined
+      ? {}
+      : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+  });
+  if (!response.ok)
+    throw new Error(`REST ${method.toUpperCase()} ${route}: HTTP ${response.status}`);
+
+  const content = await response.text();
+  const payload: unknown = content === '' ? undefined : JSON.parse(content);
+  return schemas.response.parseAsync(payload);
+}
+
+export { fetchRest as fetchREST };
