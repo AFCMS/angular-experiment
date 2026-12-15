@@ -21,6 +21,11 @@ describe('REST registry', () => {
       expectTypeOf(
         fetchRest('get', endpoint, { path: params.path, query: params.query }),
       ).toEqualTypeOf<Promise<{ stopId: string; timestamp: number }[]>>();
+      expectTypeOf(fetchRest('get', '/ma/route')).toEqualTypeOf<Promise<{ routeId: string }[]>>();
+      // @ts-expect-error This operation does not accept query parameters.
+      fetchRest('get', '/ma/route', { query: params.query });
+      // @ts-expect-error This operation requires path and query parameters.
+      fetchRest('get', endpoint);
       // @ts-expect-error PUT is not registered for this endpoint.
       fetchRest('put', endpoint, params);
       // @ts-expect-error The GET operation does not accept a request body.
@@ -38,10 +43,14 @@ describe('REST registry', () => {
 
   it('checks that each path schema matches its URL parameters', () => {
     expectTypeOf(() => {
-      const get = { query: z.strictObject({}), response: z.string() };
+      const get = { response: z.string() };
 
       defineRegistry({
         '/routes/{routeId}': { get: { ...get, path: z.strictObject({ routeId: z.string() }) } },
+      });
+      defineRegistry({
+        // @ts-expect-error The URL has a placeholder, so the path schema is required.
+        '/routes/{routeId}': { get },
       });
       defineRegistry({
         // @ts-expect-error The URL requires a routeId in the path schema.
@@ -59,6 +68,15 @@ describe('REST registry', () => {
     expect(buildRoute('post', endpoint, { path: params.path, query: { count: undefined } })).toBe(
       pathname,
     );
+  });
+
+  it('fetches a route with no path or query parameters', async () => {
+    const routes = [{ routeId: 'route-42' }];
+    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json(routes));
+
+    expect(buildRoute('get', '/ma/route')).toBe('/ma/route');
+    await expect(fetchRest('get', '/ma/route')).resolves.toEqual(routes);
+    expect(fetch).toHaveBeenCalledWith('/ma/route', { method: 'GET' });
   });
 
   it('validates path and query before a request is sent', async () => {

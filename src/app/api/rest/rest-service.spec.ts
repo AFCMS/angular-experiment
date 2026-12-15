@@ -35,6 +35,16 @@ describe('RestService', () => {
     await expect(result).resolves.toEqual([stop]);
   });
 
+  it('requests a static route without a params argument', async () => {
+    const request = rest.request('get', '/ma/route');
+    expectTypeOf(request).toEqualTypeOf<Observable<{ routeId: string }[]>>();
+
+    const result = firstValueFrom(request);
+    const get = await vi.waitFor(() => http.expectOne({ method: 'GET', url: '/ma/route' }));
+    get.flush('[{"routeId":"route-42"}]');
+    await expect(result).resolves.toEqual([{ routeId: 'route-42' }]);
+  });
+
   it('sends the validated JSON body and handles a 204 response', async () => {
     const result = firstValueFrom(rest.request('post', endpoint, { ...params, body: stop }));
     const post = await vi.waitFor(() => http.expectOne({ method: 'POST', url }));

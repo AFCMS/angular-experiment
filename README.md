@@ -65,8 +65,9 @@ const stops = await fetchRest('get', '/ma/route/{routeId}/stop', {
 });
 ```
 
-Use `z.strictObject({})` for routes without path or query parameters and pass
-`{}` for the corresponding property at the call site.
+Omit `path` for a URL without placeholders and omit `query` for an operation that
+takes no query parameters. For example, `'/ma/route': { get: { response: routesSchema } }`
+can be called as `fetchRest('get', '/ma/route')` or `rest.request('get', '/ma/route')`.
 
 ## Validate a scenario
 
