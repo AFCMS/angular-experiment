@@ -111,7 +111,7 @@ type BodyParam<Schemas extends EndpointSchemas> = Schemas extends {
   : { body?: never };
 
 // A union of tuples preserves the correlation between the method, endpoint and params.
-type RestArgs<WithBody extends boolean> = {
+export type RestArgs<WithBody extends boolean> = {
   [Endpoint in RegistryEndpoint]: {
     [Method in keyof RestRegistry[Endpoint]]: [
       method: Method,
@@ -122,7 +122,7 @@ type RestArgs<WithBody extends boolean> = {
   }[keyof RestRegistry[Endpoint]];
 }[RegistryEndpoint];
 
-type RestResult<Args extends RestArgs<true>> = Args extends [
+export type RestResult<Args extends RestArgs<true>> = Args extends [
   infer Method,
   infer Endpoint extends RegistryEndpoint,
   unknown,
@@ -164,24 +164,33 @@ export function buildRoute(...[method, endpoint, params]: RestArgs<false>): stri
   return url.pathname + url.search;
 }
 
-export function fetchRest<Args extends RestArgs<true>>(...args: Args): Promise<RestResult<Args>>;
-export async function fetchRest(...args: RestArgs<true>): Promise<unknown> {
+export async function prepareRestRequest(...args: RestArgs<true>) {
   const [method, endpoint, params] = args;
   const route = buildRoute(...args);
   const schemas = getSchemas(method, endpoint);
   const body = await schemas.body?.parseAsync(params.body);
-  const response = await fetch(route, {
-    method: method.toUpperCase(),
-    ...(body === undefined
+  const options =
+    body === undefined
       ? {}
-      : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
-  });
-  if (!response.ok)
-    throw new Error(`REST ${method.toUpperCase()} ${route}: HTTP ${response.status}`);
+      : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
 
-  const content = await response.text();
-  const payload: unknown = content === '' ? undefined : JSON.parse(content);
-  return schemas.response.parseAsync(payload);
+  return {
+    route,
+    method: method.toUpperCase(),
+    options,
+    parseResponse(content: string | null) {
+      const payload: unknown = content ? JSON.parse(content) : undefined;
+      return schemas.response.parseAsync(payload);
+    },
+  };
+}
+
+export function fetchRest<Args extends RestArgs<true>>(...args: Args): Promise<RestResult<Args>>;
+export async function fetchRest(...args: RestArgs<true>): Promise<unknown> {
+  const { route, method, options, parseResponse } = await prepareRestRequest(...args);
+  const response = await fetch(route, { method, ...options });
+  if (!response.ok) throw new Error(`REST ${method} ${route}: HTTP ${response.status}`);
+  return parseResponse(await response.text());
 }
 
 export { fetchRest as fetchREST };
