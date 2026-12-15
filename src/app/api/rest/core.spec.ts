@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
-import { ZodError } from 'zod';
-import { buildRoute, fetchRest } from './core';
+import * as z from 'zod';
+import { buildRoute, defineRegistry, fetchRest } from './core';
 
 describe('REST registry', () => {
   const endpoint = '/ma/route/{routeId}/stop';
@@ -18,7 +18,12 @@ describe('REST registry', () => {
   it('derives the method, endpoint, input and response types from the registry', () => {
     expectTypeOf(() => {
       expectTypeOf(fetchRest('post', endpoint, params)).toEqualTypeOf<Promise<undefined>>();
-      // @ts-expect-error GET is not registered for this endpoint.
+      expectTypeOf(
+        fetchRest('get', endpoint, { path: params.path, query: params.query }),
+      ).toEqualTypeOf<Promise<{ stopId: string; timestamp: number }[]>>();
+      // @ts-expect-error PUT is not registered for this endpoint.
+      fetchRest('put', endpoint, params);
+      // @ts-expect-error The GET operation does not accept a request body.
       fetchRest('get', endpoint, params);
       // @ts-expect-error The route is not registered.
       fetchRest('post', '/unknown', params);
@@ -28,6 +33,24 @@ describe('REST registry', () => {
       fetchRest('post', endpoint, { ...params, query: { count: '1' } });
       // @ts-expect-error The path schema requires routeId.
       buildRoute('post', endpoint, { path: {}, query: {} });
+    }).toBeFunction();
+  });
+
+  it('checks that each path schema matches its URL parameters', () => {
+    expectTypeOf(() => {
+      const get = { query: z.strictObject({}), response: z.string() };
+
+      defineRegistry({
+        '/routes/{routeId}': { get: { ...get, path: z.strictObject({ routeId: z.string() }) } },
+      });
+      defineRegistry({
+        // @ts-expect-error The URL requires a routeId in the path schema.
+        '/routes/{routeId}': { get: { ...get, path: z.strictObject({}) } },
+      });
+      defineRegistry({
+        // @ts-expect-error The path schema has a key that is absent from the URL.
+        '/routes': { get: { ...get, path: z.strictObject({ routeId: z.string() }) } },
+      });
     }).toBeFunction();
   });
 
@@ -41,13 +64,13 @@ describe('REST registry', () => {
   it('validates path and query before a request is sent', async () => {
     const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null));
     expect(() => buildRoute('post', endpoint, { ...params, path: { routeId: '' } })).toThrow(
-      ZodError,
+      z.ZodError,
     );
     expect(() => buildRoute('post', endpoint, { ...params, path: { routeId: '..' } })).toThrow(
       TypeError,
     );
     await expect(fetchRest('post', endpoint, { ...params, query: { count: 0.5 } })).rejects.toThrow(
-      ZodError,
+      z.ZodError,
     );
     expect(fetch).not.toHaveBeenCalled();
   });
@@ -64,6 +87,19 @@ describe('REST registry', () => {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(params.body),
     });
-    await expect(fetchRest('post', endpoint, params)).rejects.toThrow(ZodError);
+    await expect(fetchRest('post', endpoint, params)).rejects.toThrow(z.ZodError);
+  });
+
+  it('sends GET without a body and validates the JSON response', async () => {
+    const stops = [{ stopId: 'stop-42', timestamp: 1234 }];
+    const fetch = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(Response.json(stops))
+      .mockResolvedValueOnce(Response.json([{ stopId: 'stop-42' }]));
+    const routeParams = { path: params.path, query: params.query };
+
+    await expect(fetchRest('get', endpoint, routeParams)).resolves.toEqual(stops);
+    expect(fetch).toHaveBeenCalledWith(`${pathname}?count=0`, { method: 'GET' });
+    await expect(fetchRest('get', endpoint, routeParams)).rejects.toThrow(z.ZodError);
   });
 });

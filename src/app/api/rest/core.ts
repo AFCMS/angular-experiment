@@ -6,18 +6,27 @@ type URLValue = string | number | boolean;
 type EndpointSchemas = {
   path: z.ZodType<Record<string, URLValue>>;
   query: z.ZodType<Record<string, URLValue | readonly URLValue[] | undefined>>;
-  body: z.ZodType;
+  body?: z.ZodType;
   response: z.ZodType;
 };
 
 export type EndpointDefinition = {
   [Method in EndpointMethod]?: EndpointSchemas &
-    (Method extends 'get' ? { body: z.ZodType<undefined> } : unknown);
+    (Method extends 'get' ? { body?: z.ZodType<undefined> } : { body: z.ZodType });
 };
 
 type PathKeys<Endpoint extends string> = Endpoint extends `${string}{${infer Key}}${infer Rest}`
   ? Key | PathKeys<Rest>
   : never;
+
+// The Zod object shape supplies completions inside z.strictObject({...}).
+// Other schema types, including transforms, are checked by their parsed output.
+type ContextualDefinition<Endpoint extends string> = {
+  [Method in EndpointMethod]?: NonNullable<EndpointDefinition[Method]> & {
+    path:
+      EndpointSchemas['path'] | z.ZodObject<{ [Key in PathKeys<Endpoint>]: z.ZodType<URLValue> }>;
+  };
+};
 
 // An empty strict Zod object has no fields despite its string index signature.
 type ParsedPathKeys<Path> = Path extends Record<string, never> ? never : keyof Path;
@@ -32,22 +41,39 @@ type CheckedPath<Endpoint extends string, Schemas> = Schemas extends EndpointSch
     : never
   : never;
 
-function defineRegistry<const Entries extends Record<string, EndpointDefinition>>(
-  entries: Entries & {
-    [Endpoint in keyof Entries]: Endpoint extends `/${string}`
-      ? {
-          [Method in keyof Entries[Endpoint]]: Method extends EndpointMethod
-            ? CheckedPath<Endpoint, Entries[Endpoint][Method]>
-            : never;
-        }
-      : never;
-  },
+type CheckPath<Endpoint extends string, Schemas> = [Extract<Schemas, EndpointSchemas>] extends [
+  CheckedPath<Endpoint, Schemas>,
+]
+  ? unknown
+  : { path: never };
+
+type RegistryChecks<Entries> = {
+  [Endpoint in keyof Entries]: Endpoint extends `/${string}`
+    ? {
+        [Method in keyof Entries[Endpoint]]: Method extends EndpointMethod
+          ? CheckPath<Endpoint, Entries[Endpoint][Method]>
+          : never;
+      }
+    : never;
+};
+
+export function defineRegistry<
+  const Endpoint extends `/${string}`,
+  const Entries extends Record<Endpoint, EndpointDefinition>,
+>(
+  entries: { [Route in Endpoint]: ContextualDefinition<Route> } & Entries &
+    NoInfer<RegistryChecks<Entries>>,
 ): Entries {
   return entries;
 }
 
 export const Registry = defineRegistry({
   '/ma/route/{routeId}/stop': {
+    get: {
+      path: z.strictObject({ routeId: z.string().min(1) }),
+      query: z.strictObject({ count: z.int().optional() }),
+      response: z.array(z.strictObject({ stopId: z.string(), timestamp: z.number() })),
+    },
     post: {
       path: z.strictObject({
         routeId: z.string().min(1),
@@ -76,8 +102,13 @@ type RouteParams<Schemas extends EndpointSchemas> = {
   query: z.input<Schemas['query']>;
 };
 
-type BodyParam<Schema extends z.ZodType> =
-  undefined extends z.input<Schema> ? { body?: z.input<Schema> } : { body: z.input<Schema> };
+type BodyParam<Schemas extends EndpointSchemas> = Schemas extends {
+  body: infer Schema extends z.ZodType;
+}
+  ? undefined extends z.input<Schema>
+    ? { body?: z.input<Schema> }
+    : { body: z.input<Schema> }
+  : { body?: never };
 
 // A union of tuples preserves the correlation between the method, endpoint and params.
 type RestArgs<WithBody extends boolean> = {
@@ -86,7 +117,7 @@ type RestArgs<WithBody extends boolean> = {
       method: Method,
       endpoint: Endpoint,
       params: RouteParams<SchemasFor<Endpoint, Method>> &
-        (WithBody extends true ? BodyParam<SchemasFor<Endpoint, Method>['body']> : unknown),
+        (WithBody extends true ? BodyParam<SchemasFor<Endpoint, Method>> : unknown),
     ];
   }[keyof RestRegistry[Endpoint]];
 }[RegistryEndpoint];
@@ -138,7 +169,7 @@ export async function fetchRest(...args: RestArgs<true>): Promise<unknown> {
   const [method, endpoint, params] = args;
   const route = buildRoute(...args);
   const schemas = getSchemas(method, endpoint);
-  const body = await schemas.body.parseAsync(params.body);
+  const body = await schemas.body?.parseAsync(params.body);
   const response = await fetch(route, {
     method: method.toUpperCase(),
     ...(body === undefined

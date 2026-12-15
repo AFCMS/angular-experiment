@@ -38,6 +38,36 @@ Each subscription validates the input, runs the topic factories, validates the c
 
 [MyTestTopic](src/app/api/kafka/MyTestTopic.schema.json) models order status updates. [MyTestTopic2](src/app/api/kafka/MyTestTopic2.schema.json) models product availability.
 
+## Define a REST GET request
+
+Add a `get` entry for the URL in [the REST registry](src/app/api/rest/core.ts). Omit the
+`body` schema. The `path` schema must declare exactly the parameters in the URL, and
+`response` describes the expected JSON.
+
+```ts
+export const Registry = defineRegistry({
+  '/ma/route/{routeId}/stop': {
+    get: {
+      path: z.strictObject({ routeId: z.string().min(1) }),
+      query: z.strictObject({ count: z.int().optional() }),
+      response: z.array(z.strictObject({ stopId: z.string(), timestamp: z.number() })),
+    },
+  },
+});
+```
+
+Call it with `fetchRest`. The return type is inferred from the response schema.
+
+```ts
+const stops = await fetchRest('get', '/ma/route/{routeId}/stop', {
+  path: { routeId: 'route-42' },
+  query: { count: 10 },
+});
+```
+
+Use `z.strictObject({})` for routes without path or query parameters and pass
+`{}` for the corresponding property at the call site.
+
 ## Validate a scenario
 
 [ScenarioSchema](src/app/api/scenario/core.ts) validates delay and Kafka steps. Kafka steps use the same per-topic input validators as the service. They do not include generated fields.
